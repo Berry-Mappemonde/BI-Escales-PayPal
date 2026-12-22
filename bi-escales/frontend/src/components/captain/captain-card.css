@@ -253,6 +253,13 @@
   color: var(--color-status-error);
 }
 
+/* The footer already has its rule; the tool trace inside it does not need a second one. */
+.captain-answered .captain-tool-trace {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
 .captain-answered {
   padding: 10px var(--space-4);
   border-top: 1px solid var(--color-line);
@@ -264,5 +271,17 @@
 @media (pointer: coarse) {
   .captain-card button:not(.captain-cite) {
     min-height: 44px;
+  }
+
+  /* The citation number stays a 16px chip in its line; a finger gets a taller,
+     slightly wider area around it. Not 44 wide: two chips can sit side by side. */
+  .captain-card button.captain-cite {
+    position: relative;
+  }
+
+  .captain-card button.captain-cite::after {
+    content: "";
+    position: absolute;
+    inset: -14px -6px;
   }
 }

@@ -13,7 +13,7 @@ export type TreasurerAction =
 
 export type DataAgentAction = { kind: "view-schema" } | { kind: "complete"; summary: string };
 
-const FUNDING_REQUEST = /\b(crowdfunding|project funding|funding projects|financement|projets?|campaigns?|campagnes?)\b/i;
+const FUNDING_REQUEST = /\b(crowdfunding|funding|financement|campagne de financement)\b/i;
 const ADD_WIDGET = /\b(widget|jauge|scoreboard|ajouter|ajoute|add)\b/i;
 
 export function wantsValidationWidget(userText: string): boolean {
@@ -22,7 +22,7 @@ export function wantsValidationWidget(userText: string): boolean {
 
 /**
  * The treasurer agent delegates the first turn to Studio's built-in data agent,
- * then optionally places the custom validation widget, then stops.
+ * then optionally places a read-only widget, then stops.
  */
 export function nextTreasurerAction(
   userText: string,

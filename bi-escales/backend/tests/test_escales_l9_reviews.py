@@ -24,10 +24,13 @@ from app.escales.config import (
     channel3_enabled,
     wishlists_enabled,
     elastic_evidence_enabled,
+    email_enabled,
     escales_enabled,
     kernel_evidence_enabled,
     limits_enabled,
     naviguide_bridge_enabled,
+    onboard_after_payment_enabled,
+    paypal_js_v6_enabled,
     paypal_sdk_reads_enabled,
     toolkit_enabled,
     vault_enabled,
@@ -62,6 +65,7 @@ FLAG_GETTERS = {
     "ESCALES_CARD_FIELDS_ENABLED": card_fields_enabled,
     "ESCALES_VAULT_ON_PURCHASE_ENABLED": vault_on_purchase_enabled,
     "ESCALES_WALLET_PAY_ENABLED": wallet_pay_enabled,
+    "ESCALES_PAYPAL_JS_V6_ENABLED": paypal_js_v6_enabled,
     "ESCALES_WEBHOOKS_ENABLED": webhooks_enabled,
     "ESCALES_ZAPIER_ENABLED": zapiper_enabled,
     "ESCALES_LLM_ENABLED": llm_enabled,
@@ -69,6 +73,8 @@ FLAG_GETTERS = {
     "ESCALES_RATE_LIMIT_ENABLED": limits_enabled,
     "ESCALES_MARINA_PAYOUTS_ENABLED": marina_payouts_enabled,
     "ESCALES_PLATFORM_FEES_ENABLED": platform_fees_enabled,
+    "ESCALES_ONBOARD_AFTER_PAYMENT_ENABLED": onboard_after_payment_enabled,
+    "ESCALES_EMAIL_ENABLED": email_enabled,
 }
 
 

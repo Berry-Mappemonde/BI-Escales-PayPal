@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CabinLegPicker } from "./CabinLegPicker";
 import {
   authorizePledge,
-  createPledge,
   fetchFeatures,
   fetchPledgeMode,
   registerVault,
@@ -11,6 +11,7 @@ import {
 import { PayPalCardFieldsBlock } from "./PayPalCardFieldsBlock";
 import type { PublicPledge } from "../api/types";
 import {
+  checkoutSdkUseVault,
   loadPayPalSdk,
   payLaterEligible,
   safePayPalClose,
@@ -18,9 +19,12 @@ import {
   type PayPalNamespace,
   type PayPalSdkButtonInstance,
 } from "../paypal/paypalSdk";
+import { createPledgeWithTimeout, pledgeCreateErrorMessage } from "../paypal/pledgeCreate";
 import { PayPalErrorBoundary } from "./PayPalErrorBoundary";
 import { PayPalWalletPayBlock } from "./PayPalWalletPayBlock";
 import { subscribePledgeReturn } from "../paypal/pledgeReturnEvents";
+import { usePayPalJsVersion } from "../paypal/paypalJsVersion";
+import { PledgeButtonV6Inner } from "./PledgeButtonV6";
 
 export interface PledgeFormValues {
   quantity?: number;
@@ -40,10 +44,29 @@ export interface PledgeButtonProps {
   onAuthorized?: (pledge: PublicPledge) => void;
 }
 
+/**
+ * The status line once the payer has approved in the Smart Buttons window and the
+ * server has answered: charged, or authorised and held. Any other answer clears
+ * the line. Until then it reads "Approve in PayPal…", which must not outlive the
+ * approval.
+ */
+export function approvedStatusKey(status: string | undefined): string | null {
+  if (status === "captured" || status === "settled") return "pledge.charged";
+  if (status === "authorized" || status === "vaulted") return "pledge.authorized";
+  return null;
+}
+
+/**
+ * Picks the checkout implementation for this page load. `PledgeButtonInner` below is
+ * today's JS SDK v5 checkout and stays the default; `PledgeButtonV6Inner` is used only
+ * when the backend reports `features.paypal_js_v6` (see paypal/paypalJsVersion.ts).
+ */
 export function PledgeButton(props: PledgeButtonProps) {
+  const version = usePayPalJsVersion();
+  if (version === null) return null;
   return (
     <PayPalErrorBoundary testId="paypal-buttons-error">
-      <PledgeButtonInner {...props} />
+      {version === "v6" ? <PledgeButtonV6Inner {...props} /> : <PledgeButtonInner {...props} />}
     </PayPalErrorBoundary>
   );
 }
@@ -61,7 +84,7 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
   const [pledgeMode, setPledgeMode] = useState<{
     milestoneId: string;
     kind: string | undefined;
-    paymentMode: "AUTHORIZE" | "VAULT";
+    paymentMode: "AUTHORIZE" | "VAULT" | "CAPTURE";
   } | null>(null);
   const [cardFieldsEnabled, setCardFieldsEnabled] = useState(false);
   const [walletPayEnabled, setWalletPayEnabled] = useState(false);
@@ -70,24 +93,50 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
   const sdkHost = useRef<HTMLDivElement | null>(null);
   const activePledgeIdRef = useRef<string | null>(null);
   const vault = created ? isVaultPledge(created) : false;
-  const isProjectPledge = (values.kind || "") === "project_pledge";
-  const sdkIntent = isProjectPledge ? "capture" : "authorize";
+  const isProjectPledge = values.kind === "project_pledge";
+  const isCommonFund = values.kind === "common_fund";
+  const isImmediateCapture = isProjectPledge || isCommonFund;
+  const isCabinLeg = (values.kind || "") === "cabin_leg";
+  const [cabinLegId, setCabinLegId] = useState("");
+  const sdkIntent = isImmediateCapture ? "capture" : "authorize";
   const sdkCurrency =
     isProjectPledge && values.currency?.trim()
       ? values.currency.trim().toUpperCase()
       : "EUR";
+  const effectiveMilestoneId = isCabinLeg ? cabinLegId : values.milestone_id;
+  const effectiveValues = useMemo(
+    () => ({
+      ...values,
+      milestone_id: effectiveMilestoneId,
+      target_id: isCabinLeg ? effectiveMilestoneId : values.target_id,
+    }),
+    [values, isCabinLeg, effectiveMilestoneId],
+  );
+  const cabinLegReady = !isCabinLeg || Boolean(cabinLegId.trim());
+  const checkoutDisabled = Boolean(disabled || busy || !cabinLegReady);
+  // Smart Buttons must not depend on `busy`: their own createOrder sets busy, and tearing the
+  // buttons down mid-checkout closes the PayPal window and leaves "Creating pledge…" stuck.
+  const smartButtonsBlocked = Boolean(disabled || !cabinLegReady);
   const modeMatchesValues =
-    pledgeMode?.milestoneId === values.milestone_id && pledgeMode.kind === values.kind;
+    pledgeMode?.milestoneId === effectiveMilestoneId && pledgeMode.kind === values.kind;
+  const sdkVault = checkoutSdkUseVault({
+    isProjectPledge: isImmediateCapture,
+    paymentMode: modeMatchesValues ? pledgeMode?.paymentMode : null,
+  });
   const shouldRenderSmartButtons =
-    isProjectPledge || (modeMatchesValues && pledgeMode.paymentMode === "AUTHORIZE");
-  const intentLabel = isProjectPledge
+    isImmediateCapture
+    || (modeMatchesValues && pledgeMode.paymentMode === "AUTHORIZE")
+    || (isCabinLeg && modeMatchesValues && pledgeMode.paymentMode === "VAULT");
+  const intentLabel = isCommonFund
+    ? t("pledge.intentCommonFund")
+    : isProjectPledge
     ? t("pledge.intentProject")
     : modeMatchesValues
       ? t(pledgeMode.paymentMode === "VAULT" ? "pledge.intentVault" : "pledge.intent")
       : null;
   const buttonsHost = useRef<HTMLDivElement | null>(null);
-  const valuesRef = useRef(values);
-  valuesRef.current = values;
+  const valuesRef = useRef(effectiveValues);
+  valuesRef.current = effectiveValues;
   // Bumped on every amount/target change; an order answered for an older revision is dropped.
   const formRevisionRef = useRef(0);
 
@@ -121,7 +170,7 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
         cancelled = true;
       };
     }
-    void loadPayPalSdk(clientId, appLang, sdkIntent, walletPayEnabled, sdkCurrency)
+    void loadPayPalSdk(clientId, appLang, sdkIntent, walletPayEnabled, sdkCurrency, sdkVault)
       .then((ns) => {
         if (!cancelled) setPaypal(ns);
       })
@@ -131,7 +180,7 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
     return () => {
       cancelled = true;
     };
-  }, [appLang, sdkIntent, sdkCurrency, walletPayEnabled, featuresKnown]);
+  }, [appLang, sdkIntent, sdkCurrency, sdkVault, walletPayEnabled, featuresKnown]);
 
   useEffect(() => {
     formRevisionRef.current += 1;
@@ -140,21 +189,39 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
     setError(null);
     setBusy(false);
     activePledgeIdRef.current = null;
-  }, [values.amount_eur, values.currency, values.kind, values.milestone_id, values.description, values.target_id]);
+  }, [values.amount_eur, values.currency, values.kind, values.milestone_id, values.description, values.target_id, cabinLegId]);
+
+  useEffect(() => {
+    if (!isCabinLeg) {
+      setCabinLegId("");
+      return;
+    }
+    const candidate = String(values.milestone_id || "").trim();
+    if (candidate.startsWith("leg-")) {
+      setCabinLegId(candidate);
+    } else {
+      setCabinLegId("");
+    }
+  }, [isCabinLeg, values.kind, values.milestone_id]);
 
   useEffect(() => {
     let cancelled = false;
     setPledgeMode(null);
-    if (isProjectPledge) {
+    if (isImmediateCapture) {
       return () => {
         cancelled = true;
       };
     }
-    void fetchPledgeMode(values.milestone_id, values.kind)
+    if (isCabinLeg && !effectiveMilestoneId.trim()) {
+      return () => {
+        cancelled = true;
+      };
+    }
+    void fetchPledgeMode(effectiveMilestoneId, values.kind)
       .then(({ payment_mode }) => {
         if (!cancelled) {
           setPledgeMode({
-            milestoneId: values.milestone_id,
+            milestoneId: effectiveMilestoneId,
             kind: values.kind,
             paymentMode: payment_mode,
           });
@@ -166,12 +233,12 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
     return () => {
       cancelled = true;
     };
-  }, [isProjectPledge, values.milestone_id, values.kind]);
+  }, [isImmediateCapture, isCabinLeg, effectiveMilestoneId, values.kind]);
 
   useEffect(() => {
-    if (!created?.approve_link || !vault) return;
+    if (!created?.approve_link || !vault || smartButtonsReady) return;
     window.location.assign(created.approve_link);
-  }, [created, vault]);
+  }, [created, vault, smartButtonsReady]);
 
   useEffect(() => {
     return subscribePledgeReturn((detail) => {
@@ -189,6 +256,14 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
     });
   }, [created?.id, t]);
 
+  const resetPledgeAttempt = () => {
+    setCreated(null);
+    setStatus(null);
+    setError(null);
+    setBusy(false);
+    activePledgeIdRef.current = null;
+  };
+
   const createOrder = async () => {
     const revision = formRevisionRef.current;
     const isStale = () => revision !== formRevisionRef.current;
@@ -197,7 +272,7 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
     setStatus(t("pledge.creating"));
     try {
       const v = valuesRef.current;
-      const pledge = await createPledge(
+      const pledge = await createPledgeWithTimeout(
         {
           amount_eur: v.amount_eur,
           quantity: v.quantity,
@@ -217,8 +292,8 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
       setCreated(pledge);
       if (isVaultPledge(pledge)) {
         setStatus(t("pledge.vaultRedirect"));
-      } else if (isProjectPledge) {
-        setStatus(t("pledge.returnPendingProject"));
+      } else if (isImmediateCapture) {
+        setStatus(t(isCommonFund ? "pledge.returnPendingCommonFund" : "pledge.returnPendingProject"));
       } else {
         setStatus(t("pledge.returnPending"));
       }
@@ -226,7 +301,8 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
       if (isStale()) return;
       activePledgeIdRef.current = null;
       setCreated(null);
-      setError(e instanceof Error ? e.message : String(e));
+      setStatus(null);
+      setError(pledgeCreateErrorMessage(e, t));
     } finally {
       if (!isStale()) setBusy(false);
     }
@@ -238,56 +314,132 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
     const host = buttonsHost.current;
     if (!host) return;
     host.innerHTML = "";
-    if (!paypal || !shouldRenderSmartButtons || disabled) return;
+    if (!paypal || !shouldRenderSmartButtons || smartButtonsBlocked) return;
+    const vaultSmartButtons = isCabinLeg && modeMatchesValues && pledgeMode?.paymentMode === "VAULT";
     let pledgeId: string | null = null;
     let closed = false;
     let buttons: PayPalSdkButtonInstance | null = null;
+    const smartCallbacks = vaultSmartButtons
+      ? {
+          createVaultSetupToken: async () => {
+            const revision = formRevisionRef.current;
+            setBusy(true);
+            setError(null);
+            setStatus(t("pledge.creating"));
+            try {
+              const v = valuesRef.current;
+              const pledge = await createPledgeWithTimeout(
+                {
+                  amount_eur: v.amount_eur,
+                  quantity: v.quantity,
+                  description: v.description,
+                  milestone_id: v.milestone_id,
+                  contributor: v.contributor?.trim() || undefined,
+                  kind: v.kind,
+                  target_id: v.target_id,
+                  lang: v.lang || appLang,
+                },
+                crypto.randomUUID(),
+              );
+              if (revision !== formRevisionRef.current) {
+                throw new Error("pledge form changed, order discarded");
+              }
+              if (!isVaultPledge(pledge) || !pledge.setup_token_id) throw new Error("setup_token_id missing");
+              pledgeId = pledge.id;
+              activePledgeIdRef.current = pledge.id;
+              setCreated(pledge);
+              return pledge.setup_token_id;
+            } catch (e) {
+              setStatus(null);
+              setError(pledgeCreateErrorMessage(e, t));
+              throw e;
+            } finally {
+              setBusy(false);
+            }
+          },
+          onApprove: async () => {
+            if (!pledgeId) return;
+            setBusy(true);
+            setError(null);
+            try {
+              setStatus(t("pledge.vaulting"));
+              const saved = await registerVault(pledgeId);
+              setCreated(saved);
+              setStatus(t("pledge.vaultSaved"));
+              onAuthorized?.(saved);
+            } catch (e) {
+              setError(e instanceof Error ? e.message : String(e));
+            } finally {
+              setBusy(false);
+            }
+          },
+        }
+      : {
+          createOrder: async () => {
+            const revision = formRevisionRef.current;
+            setBusy(true);
+            setError(null);
+            setStatus(t("pledge.creating"));
+            try {
+              const v = valuesRef.current;
+              const pledge = await createPledgeWithTimeout(
+                {
+                  amount_eur: v.amount_eur,
+                  quantity: v.quantity,
+                  description: v.description,
+                  milestone_id: v.milestone_id,
+                  contributor: v.contributor?.trim() || undefined,
+                  kind: v.kind,
+                  target_id: v.target_id,
+                  lang: v.lang || appLang,
+                },
+                crypto.randomUUID(),
+              );
+              if (revision !== formRevisionRef.current) {
+                throw new Error("pledge form changed, order discarded");
+              }
+              if (!pledge.order_id) throw new Error("order_id missing");
+              pledgeId = pledge.id;
+              activePledgeIdRef.current = pledge.id;
+              return pledge.order_id;
+            } catch (e) {
+              setStatus(null);
+              setError(pledgeCreateErrorMessage(e, t));
+              throw e;
+            } finally {
+              setBusy(false);
+            }
+          },
+          onApprove: async () => {
+            if (!pledgeId) return;
+            setBusy(true);
+            try {
+              const done = await authorizePledge(pledgeId);
+              const doneKey = approvedStatusKey(done?.status);
+              setStatus(doneKey ? t(doneKey) : null);
+              onAuthorized?.(done);
+            } catch (e) {
+              // Nothing is being prepared any more: the error is the whole message.
+              setStatus(null);
+              setError(e instanceof Error ? e.message : String(e));
+            } finally {
+              setBusy(false);
+            }
+          },
+        };
     void safePayPalRender(
       paypal.Buttons,
       {
         style: { layout: "vertical", label: isProjectPledge ? "donate" : "pay" },
-        createOrder: async () => {
-          const revision = formRevisionRef.current;
-          setError(null);
-          setStatus(t("pledge.creating"));
-          const v = valuesRef.current;
-          const pledge = await createPledge(
-            {
-              amount_eur: v.amount_eur,
-              quantity: v.quantity,
-              description: v.description,
-              milestone_id: v.milestone_id,
-              contributor: v.contributor?.trim() || undefined,
-              kind: v.kind,
-              target_id: v.target_id,
-              lang: v.lang || appLang,
-            },
-            crypto.randomUUID(),
-          );
-          if (revision !== formRevisionRef.current) {
-            // Amount changed mid-request: refuse the old order so PayPal never approves it.
-            throw new Error("pledge form changed, order discarded");
-          }
-          if (!pledge.order_id) throw new Error("order_id missing");
-          pledgeId = pledge.id;
-          activePledgeIdRef.current = pledge.id;
-          return pledge.order_id;
+        ...smartCallbacks,
+        onCancel: () => {
+          setStatus(null);
+          setBusy(false);
         },
-        onApprove: async () => {
-          if (!pledgeId) return;
-          setBusy(true);
-          try {
-            const done = await authorizePledge(pledgeId);
-            setStatus(isProjectPledge ? t("pledge.returnPendingProject") : t("pledge.returnPending"));
-            onAuthorized?.(done);
-          } catch (e) {
-            setError(e instanceof Error ? e.message : String(e));
-          } finally {
-            setBusy(false);
-          }
+        onError: (err: unknown) => {
+          setError(err instanceof Error ? err.message : String(err));
+          setBusy(false);
         },
-        onCancel: () => setStatus(null),
-        onError: (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
       },
       host,
     ).then((result) => {
@@ -302,7 +454,20 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
       closed = true;
       safePayPalClose(buttons);
     };
-  }, [paypal, shouldRenderSmartButtons, disabled, isProjectPledge, appLang, t, onAuthorized]);
+  }, [
+    paypal,
+    shouldRenderSmartButtons,
+    smartButtonsBlocked,
+    isProjectPledge,
+    isImmediateCapture,
+    isCommonFund,
+    isCabinLeg,
+    modeMatchesValues,
+    pledgeMode?.paymentMode,
+    appLang,
+    t,
+    onAuthorized,
+  ]);
 
   const confirmVault = async () => {
     if (!created || !vault) return;
@@ -345,8 +510,15 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
     <div className="pledge-button" data-testid="paypal-buttons" data-kind={values.kind || ""}>
       {intentLabel ? <p className="hint">{intentLabel}</p> : null}
       <p className="hint">{t("pledge.venmoNote")}</p>
+      {isCabinLeg ? (
+        <CabinLegPicker
+          value={cabinLegId}
+          onChange={setCabinLegId}
+          disabled={busy}
+        />
+      ) : null}
       {!smartButtonsReady ? (
-        <button type="button" onClick={() => void createOrder()} disabled={disabled || busy}>
+        <button type="button" onClick={() => void createOrder()} disabled={checkoutDisabled}>
           {t("pledge.create")}
         </button>
       ) : null}
@@ -355,43 +527,48 @@ function PledgeButtonInner({ values, disabled, onAuthorized }: PledgeButtonProps
           {t("pledge.approve")}
         </a>
       ) : null}
-      {vault && created?.approve_link ? (
+      {vault && created?.approve_link && !smartButtonsReady ? (
         <a href={created.approve_link} rel="noreferrer" data-testid="paypal-approve-link">
           {t("pledge.vaultApprove")}
         </a>
       ) : null}
-      {vault ? (
+      {vault && !smartButtonsReady ? (
         <button type="button" data-testid="pledge-authorize" onClick={() => void confirmVault()} disabled={busy}>
           {t("pledge.vaultConfirm")}
         </button>
       ) : null}
+      <div ref={sdkHost} data-testid="paypal-sdk-host" />
       <div ref={buttonsHost} data-testid="paypal-smart-buttons" />
       {walletPayEnabled && !isProjectPledge ? (
         <PayPalWalletPayBlock
-          values={values}
+          values={effectiveValues}
           appLang={appLang}
           sdkIntent={sdkIntent}
           sdkReady={sdkReady}
           paypal={paypal}
-          disabled={disabled || busy}
+          disabled={checkoutDisabled}
           onAuthorized={onAuthorized}
         />
       ) : null}
-      {cardFieldsEnabled && !isProjectPledge ? (
+      {cardFieldsEnabled ? (
         <PayPalCardFieldsBlock
-          values={values}
+          values={effectiveValues}
           appLang={appLang}
           paypal={paypal}
-          disabled={disabled || busy}
+          disabled={checkoutDisabled}
           onAuthorized={onAuthorized}
         />
       ) : null}
-      <div ref={sdkHost} data-testid="paypal-sdk-host" />
       {status ? <p className="status">{status}</p> : null}
       {error ? (
-        <p className="notice error">
-          {t("pledge.error")}: {error}
-        </p>
+        <div className="notice error">
+          <p>
+            {t("pledge.error")}: {error}
+          </p>
+          <button type="button" data-testid="pledge-retry" onClick={resetPledgeAttempt} disabled={busy}>
+            {t("pledge.retry")}
+          </button>
+        </div>
       ) : null}
     </div>
   );

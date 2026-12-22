@@ -1,4 +1,4 @@
-"""OpenAPI path/method contract at ed21eec, plus APIM-5 documentation checks.
+"""OpenAPI path/method contract after merging main, plus APIM-5 documentation checks.
 
 The spec is built in a fresh interpreter with ESCALES_ENABLED=1. Importing
 ``app.main`` in this process would register the escales routers for every
@@ -16,10 +16,10 @@ import pytest
 
 _BACKEND = Path(__file__).resolve().parents[1]
 _SNAPSHOT = Path(__file__).resolve().parent / "snapshots" / "openapi_paths_ed21eec.json"
-_COMMIT = "ed21eec98c71b34371f8efe38225955838ae70f0"
+_COMMIT = "5a76772355075bc9d0608e57064fbfaaa2484e17"
 _TEST2 = "https://bi-escales-api-test2.onrender.com"
 
-# Explicit ids only. Every other operationId must stay the ed21eec value.
+# Explicit ids only. Every other operationId must stay the snapshot value.
 _SHORT_OPERATION_IDS = {
     "POST /api/escales/demo/stops/{milestone_id}/simulate-arrival": "demo_simulate_arrival",
     "POST /api/escales/demo/stops/{milestone_id}/cancel": "demo_cancel_stop",
@@ -102,14 +102,13 @@ def test_openapi_operation_ids(spec, snapshot):
         if key in _SHORT_OPERATION_IDS:
             assert operation_id == _SHORT_OPERATION_IDS[key]
             assert len(operation_id) <= 50
-            assert len(snapshot["operation_ids"][key]) > 50
         else:
             assert operation_id == snapshot["operation_ids"][key]
     blocking = (
         "DELETE /api/escales/treasurer/wishlists/{wishlist_id}/items/{channel3_product_id}"
     )
-    assert len(snapshot["operation_ids"][blocking]) > 100
     assert live[blocking] == "treasurer_remove_wishlist_item"
+    assert len(live[blocking]) <= 50
 
 
 def test_openapi_operations_are_documented(spec):
@@ -139,9 +138,18 @@ def test_openapi_info_contact_servers_and_tags(spec):
     assert info["contact"]["name"] == "Association Berry-Mappemonde"
     assert info["contact"]["url"] == "https://devpost.com/software/bi-escales-pay-only-if-we-sail"
     assert "email" not in info["contact"]
-    assert spec["servers"][0]["url"] == _TEST2
+    assert spec["servers"][0]["url"] == "/"
+    assert spec["servers"][1]["url"] == _TEST2
     names = [tag["name"] for tag in spec["tags"]]
-    for name in ("health", "escales", "escales-webhooks", "escales-demo", "channel3-wishlists"):
+    for name in (
+        "health",
+        "escales",
+        "escales-webhooks",
+        "escales-demo",
+        "channel3-wishlists",
+        "project-onboarding",
+        "project-onboarding-webhooks",
+    ):
         assert name in names
         assert spec["tags"][names.index(name)]["description"].strip()
     health = spec["paths"]["/api/health"]["get"]

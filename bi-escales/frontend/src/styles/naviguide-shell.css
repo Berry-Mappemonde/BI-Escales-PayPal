@@ -51,7 +51,7 @@ body.ng-naviguide-shell {
   gap: 0;
   padding: var(--space-3) 0;
   box-sizing: border-box;
-  background: var(--shell-sidebar-gradient);
+  background: var(--color-shell);
   border-right: 1px solid var(--shell-border);
   overflow: auto;
   transition: transform 200ms ease;
@@ -61,11 +61,6 @@ body.ng-naviguide-shell {
 :root,
 :root[data-theme="dark"] {
   --shell-bg: var(--color-canvas);
-  --shell-sidebar-gradient: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--color-shell) 96%, transparent),
-    color-mix(in srgb, var(--color-shell) 88%, transparent)
-  );
   --shell-border: var(--color-line);
   --shell-control-bg: color-mix(in srgb, var(--color-panel) 90%, transparent);
   --shell-control-border: var(--color-line-strong);
@@ -77,11 +72,6 @@ body.ng-naviguide-shell {
 
 :root[data-theme="light"] {
   --shell-bg: var(--color-canvas);
-  --shell-sidebar-gradient: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--color-canvas) 98%, transparent),
-    color-mix(in srgb, var(--color-panel) 95%, transparent)
-  );
   --shell-border: var(--color-line);
   --shell-control-bg: color-mix(in srgb, var(--color-raised) 95%, transparent);
   --shell-control-border: var(--color-line-strong);
@@ -212,7 +202,6 @@ body.ng-naviguide-shell {
 
 .ng-tab-bar {
   display: flex;
-  border-bottom: 1px solid var(--color-line);
   flex-wrap: wrap;
   margin: 0;
 }
@@ -307,16 +296,6 @@ body.ng-naviguide-shell {
   box-sizing: border-box;
 }
 
-.ng-tools-panel > .ng-settings-body > .treasurer-panel,
-.ng-sidebar > .treasurer-panel {
-  padding: var(--space-3) 0 0;
-  margin-top: var(--space-3);
-  border: 0;
-  border-top: 1px solid var(--color-line);
-  border-radius: 0;
-  background: none;
-}
-
 .ng-settings-body {
   display: flex;
   flex-direction: column;
@@ -349,14 +328,6 @@ body.ng-naviguide-shell {
 
 .ng-sidebar .ng-shell-header {
   padding-inline: var(--space-5);
-}
-
-.ng-sidebar > .how-it-works,
-.ng-sidebar > [data-testid="escale-popup"],
-.ng-sidebar > .marinas-panel {
-  margin-top: var(--space-3);
-  border-top: 1px solid var(--color-line);
-  padding-top: var(--space-3);
 }
 
 .ng-tools-panel .treasurer-panel .treasurer-panel-body > .stack-form > button[type="submit"],
@@ -405,8 +376,9 @@ body.ng-naviguide-shell {
 /* :where keeps this light, so project rows and the Treasurer can still set their own. */
 .ng-sidebar .panel button:where(:not(.captain-card button, .secondary, .treasurer-panel-toggle)) {
   min-height: 32px;
-  background: var(--color-fg);
-  color: var(--color-canvas);
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-raised);
+  color: var(--color-fg);
   font-size: var(--text-ui);
   line-height: var(--text-ui--line-height);
   font-weight: 500;
@@ -608,11 +580,6 @@ body.ng-naviguide-shell {
   background: none;
 }
 
-.ng-sidebar [data-testid="project-list"] {
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--color-line);
-}
-
 .ng-sidebar .captain-chat h2,
 .ng-sidebar [data-testid="project-list"] h2 {
   margin: 0 0 var(--space-2);
@@ -622,10 +589,87 @@ body.ng-naviguide-shell {
   font-weight: 600;
 }
 
+/* "Where the money goes": the same disclosure as the project list (its section
+   spacing and title come from rails.css), with rows of name and amount.
+   Tokens only; no new colour or type size. */
+.ng-sidebar .public-totals {
+  padding: 0 var(--space-5);
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.public-totals-body { display: grid; gap: var(--space-3); }
+.ng-shell .ng-sidebar .public-totals-body h3 {
+  margin: 0 0 var(--space-1);
+  color: var(--color-fg-3);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: 500;
+}
+.public-totals-body ul { margin: 0; padding: 0; list-style: none; }
+.public-totals-body li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-line);
+  font-size: var(--text-ui);
+  line-height: var(--text-ui--line-height);
+}
+.public-totals-body li:last-child { border-bottom: 0; }
+.public-totals-body li > :first-child { min-width: 0; overflow-wrap: anywhere; text-align: start; }
+/* A stop's name opens the stop: a text button, not a boxed one. */
+.ng-shell .ng-sidebar .public-totals-body li > button {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background: none;
+  box-shadow: none;
+  color: var(--color-fg);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  text-decoration: underline;
+  text-decoration-color: var(--color-line-strong);
+  text-underline-offset: 3px;
+}
+.ng-shell .ng-sidebar .public-totals-body li > button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  .ng-shell .ng-sidebar .public-totals-body li > button:hover { background: none; text-decoration-color: currentColor; }
+}
+/* One amount per line, right-aligned, so two amounts never wrap mid-phrase. */
+.public-totals-amount {
+  flex: none;
+  display: grid;
+  justify-items: end;
+  color: var(--color-fg-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* The separator between two amounts is read out, not drawn. */
+.public-totals-amount .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.public-totals-note { margin: 0; }
+
 .ng-sidebar .project-list-total {
   color: var(--color-fg-3);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
+}
+
+/* The question the reply answers, kept above it. */
+.ng-sidebar .captain-chat .captain-asked {
+  margin: 0 0 var(--space-2);
+  overflow-wrap: anywhere;
 }
 
 .ng-sidebar .captain-chat .captain-draft {
@@ -638,7 +682,7 @@ body.ng-naviguide-shell {
   color: var(--color-fg-2);
 }
 
-.ng-sidebar .project-row > button:first-child {
+.ng-sidebar .project-row > button:first-of-type {
   display: grid;
   flex: 1 1 0;
   gap: 2px;
@@ -653,7 +697,7 @@ body.ng-naviguide-shell {
   font-weight: 400;
 }
 
-.ng-sidebar .project-row > button:first-child strong {
+.ng-sidebar .project-row > button:first-of-type strong {
   display: -webkit-box;
   overflow: hidden;
   font-weight: 500;
@@ -663,7 +707,7 @@ body.ng-naviguide-shell {
   line-clamp: 2;
 }
 
-.ng-sidebar .project-row > button:first-child .hint {
+.ng-sidebar .project-row > button:first-of-type .hint {
   display: block;
   overflow: hidden;
   margin: 0;
@@ -671,7 +715,7 @@ body.ng-naviguide-shell {
   text-overflow: ellipsis;
 }
 
-.ng-sidebar .project-row > button:not(:first-child),
+.ng-sidebar .project-row > button:not(:first-of-type),
 .ng-sidebar .project-row > a {
   display: inline-flex;
   flex: none;
@@ -704,21 +748,21 @@ body.ng-naviguide-shell {
   min-width: 0;
 }
 
-.ng-sidebar .project-pledge button {
+.ng-sidebar .project-pledge button:not([data-testid="paypal-google-pay"] button) {
   width: auto;
   min-height: 32px;
   margin: 0;
   padding: 0 var(--space-3);
-  border: 0;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  background: var(--color-fg);
-  color: var(--color-canvas);
+  background: var(--color-raised);
+  color: var(--color-fg);
   text-align: center;
   font-weight: 500;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .ng-sidebar .project-row > button:not(:first-child):hover,
+  .ng-sidebar .project-row > button:not(:first-of-type):hover,
   .ng-sidebar .project-row > a:hover {
     background: var(--color-selected);
   }
@@ -727,7 +771,7 @@ body.ng-naviguide-shell {
 @media (pointer: coarse) {
   .ng-shell { --map-control-size: calc(var(--space-10) + var(--space-1)); }
 
-  .ng-sidebar .project-row > button:not(:first-child),
+  .ng-sidebar .project-row > button:not(:first-of-type),
   .ng-sidebar .project-row > a {
     min-height: 44px;
   }
@@ -756,7 +800,6 @@ body.ng-naviguide-shell {
 .ng-shell-header { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-1); }
 .voyage-emblem { box-sizing: content-box; padding: var(--space-1); background: var(--color-fg); color: var(--color-canvas); border-radius: var(--radius-panel); }
 .ng-shell-header h1 { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); margin: 0; }
-.ng-shell-header h1 small { font: 500 var(--text-meta)/var(--text-meta--line-height) var(--font-sans); color: var(--color-fg-2); }
 .ng-shell .ng-clock-line {
   display: flex;
   flex-direction: column;
@@ -774,6 +817,10 @@ body.ng-naviguide-shell {
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
 }
+/* Where the boat is: the one line of the clock block a visitor is looking for. */
+.ng-shell .ng-clock-line .voyage-boat-position {
+  color: var(--color-fg);
+}
 .ng-shell .ng-tools-panel .escale-popup-card { background: var(--color-panel); padding: var(--space-4); }
 .ng-shell .ng-sidebar, .ng-shell .ng-tools-panel { transition-duration: var(--duration-base); }
 
@@ -788,6 +835,21 @@ body.ng-naviguide-shell {
 .captain-chat .stack-form button { align-self: end; justify-self: end; }
 .captain-prompts { display: flex; gap: var(--space-1); flex-wrap: wrap; margin: var(--space-3) 0 0; padding: 0; list-style: none; }
 .captain-prompts li { border: 1px solid var(--color-line-strong); padding: var(--space-1) var(--space-2); border-radius: var(--radius-tray); color: var(--color-fg-2); font-size: var(--text-meta); }
+.captain-prompts button.captain-prompt-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
 .captain-thinking { color: var(--color-fg-2); animation: captain-appear var(--duration-base) var(--ease-out); }
 @keyframes captain-appear { from { opacity: 0; } to { opacity: 1; } }
 
@@ -801,8 +863,15 @@ body.ng-naviguide-shell {
 .treasurer-queue-table td { overflow-wrap: anywhere; }
 .treasurer-queue-table td > strong, .treasurer-queue-table td > small { display: block; }
 .treasurer-queue-table td > small { font: var(--text-micro)/var(--text-meta--line-height) var(--font-mono); color: var(--color-fg-2); }
+.treasurer-queue-table td > small.queue-stop-primary { font: inherit; color: var(--color-fg); }
 .treasurer-queue-table .queue-value { text-align: end; font-variant-numeric: tabular-nums; }
 .queue-value > button { display: block; margin-inline: auto 0; max-width: 100%; white-space: normal; }
+/* What each status means, in words, above the rows that carry them. */
+.queue-legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-5); margin: var(--space-3) 0; padding: 0; list-style: none; color: var(--color-fg-2); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+.queue-legend li { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.queue-legend .pledge-chip { flex: none; }
+.queue-closed { margin-top: var(--space-5); }
+.queue-closed > h4 { margin: 0 0 var(--space-1); }
 .treasurer-queue .captain-decision { background: var(--color-raised); border-block-start: 1px solid var(--color-line-strong); }
 .captain-chat .captain-draft { gap: var(--space-1); color: var(--color-fg-2); font-size: var(--text-meta); }
 .ng-sidebar .treasurer-panel .treasurer-queue,
@@ -825,38 +894,25 @@ body.ng-naviguide-shell {
   margin: 0;
 }
 
-.ng-sidebar > .crew-supporter-public,
-.ng-sidebar > [data-testid="public-common-fund"],
-.ng-sidebar > .captain-chat,
-.ng-sidebar > [data-testid="project-list"],
-.ng-sidebar > [data-testid="gear-list"] {
-  margin-top: var(--space-3);
-  border-top: 1px solid var(--color-line);
-  padding-top: var(--space-3);
-}
-
-.ng-sidebar > .crew-supporter-public {
-  display: block;
-}
-
 .crew-supporter-heading {
   display: grid;
-  gap: var(--space-1);
-  margin-bottom: var(--space-3);
+  gap: 2px;
+  margin-bottom: var(--space-2);
 }
 
+/* A label, not a panel title: the membership is secondary to backing a stop. */
 .crew-supporter-heading h2 {
   min-width: 0;
   margin: 0;
-  color: var(--color-fg);
-  font-size: var(--text-panel-heading);
-  line-height: var(--text-panel-heading--line-height);
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  color: var(--color-fg-2);
+  font-size: var(--text-ui);
+  line-height: var(--text-ui--line-height);
+  font-weight: 500;
 }
 
 .crew-supporter-heading .crew-sandbox-note {
-  white-space: nowrap;
+  /* The line now names what the membership is and its price, so it may wrap in the rail. */
+  white-space: normal;
   color: var(--color-fg-3);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
@@ -864,8 +920,6 @@ body.ng-naviguide-shell {
 
 .crew-paypal-frame {
   overflow: hidden;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-control);
 }
 
 .crew-paypal-frame .crew-subscribe {
@@ -882,12 +936,6 @@ body.ng-naviguide-shell {
   border: 0;
   border-radius: 0;
   background: none;
-}
-
-.ng-sidebar > [data-testid="public-common-fund"] {
-  color: var(--color-fg);
-  font-size: var(--text-support);
-  line-height: var(--text-support--line-height);
 }
 
 .ng-sidebar .captain-chat,
@@ -916,10 +964,8 @@ body.ng-naviguide-shell {
 .rail-masthead .voyage-emblem { width: var(--space-6); height: var(--space-6); }
 .rail-title, .captain-prompts li { display: flex; align-items: center; gap: var(--space-2); }
 .rail-title svg, .captain-prompts svg { flex: none; color: var(--color-fg-2); }
-.ng-sidebar > .crew-supporter-public { padding-bottom: 0; }
 .crew-paypal-frame { display: flow-root; }
 .crew-paypal-frame .crew-subscribe > :last-child { margin-bottom: 0; }
-.ng-sidebar > .public-common-fund { margin-bottom: 0; }
 .ng-sidebar .project-summary { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; list-style: none; }
 .project-summary::-webkit-details-marker { display: none; }
 .ng-sidebar .project-summary h2 { margin: 0; }
@@ -1004,4 +1050,294 @@ body.ng-naviguide-shell {
   background: var(--color-raised);
   color: var(--color-fg);
   border: 1px solid var(--color-line-strong);
+}
+
+/* Treasurer queue in the left sidebar: the 4-column table was ~300px wide, so every
+   column wrapped to one or two characters. Stack each pledge as a card instead.
+   Selectors out-rank treasurer-panel.css (.treasurer-panel .treasurer-panel-body .fallback-table td). */
+.ng-sidebar .treasurer-panel .treasurer-queue-table :is(table, tbody, tr, td) { display: block; }
+.ng-sidebar .treasurer-panel .treasurer-queue-table table { table-layout: auto; }
+.ng-sidebar .treasurer-panel .treasurer-queue-table thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.ng-sidebar .treasurer-panel .treasurer-queue-table tbody tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "ref date"
+    "desc desc"
+    "act act";
+  gap: var(--space-1) var(--space-2);
+  padding-block: var(--space-3);
+  border-block-end: 1px solid var(--color-line);
+}
+.ng-sidebar .treasurer-panel .treasurer-queue-table .fallback-table td { padding: 0; border: 0; overflow-wrap: normal; }
+.ng-sidebar .treasurer-panel .treasurer-queue-table .fallback-table td:nth-child(1) { grid-area: ref; }
+.ng-sidebar .treasurer-panel .treasurer-queue-table .fallback-table td:nth-child(2) { grid-area: date; color: var(--color-fg-2); font-size: var(--text-meta); }
+.ng-sidebar .treasurer-panel .treasurer-queue-table .fallback-table td:nth-child(3) { grid-area: desc; overflow-wrap: anywhere; }
+.ng-sidebar .treasurer-panel .treasurer-queue-table .fallback-table td.queue-value {
+  grid-area: act;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: start;
+}
+.ng-sidebar .treasurer-panel .treasurer-queue-table .fallback-table td.queue-value > button { margin: 0 0 0 auto; white-space: nowrap; }
+.ng-sidebar .treasurer-panel .treasurer-queue-table .treasurer-confirmation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  flex-basis: 100%;
+}
+.ng-sidebar .treasurer-panel .treasurer-queue-table .treasurer-confirmation > p { flex-basis: 100%; margin: 0; }
+
+/* Treasurer page: the treasurer tools open full width over the map instead of
+   inside the 300px sidebar (queue, Captain reviews and AG Grid need the room). */
+.treasurer-page {
+  position: fixed;
+  inset: 0;
+  z-index: 35; /* above both sidebars (30, 25), below toasts (40) */
+  overflow-y: auto;
+  background: var(--color-canvas);
+  color: var(--color-fg);
+}
+.treasurer-page-inner {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: var(--space-5) var(--space-5) var(--space-8, 48px);
+  display: grid;
+  gap: var(--space-4);
+}
+/* The panel may shrink below its widest table, which then scrolls inside its own
+   section instead of widening the whole page on a phone. */
+.treasurer-page-inner > .treasurer-panel {
+  min-width: 0;
+}
+.treasurer-page-back { justify-self: start; }
+@media (pointer: coarse) {
+  .treasurer-page-back { min-height: 44px; }
+}
+/* Top bar of the treasurer page: the way back on one side, the app settings on the other. */
+.treasurer-page-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.treasurer-page-bar .ng-controls { flex: none; }
+.treasurer-page-bar .lang-switch { flex: none; }
+.treasurer-page-intro {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+  background: var(--color-panel);
+}
+.treasurer-page-eyebrow {
+  margin: 0;
+  color: var(--color-fg-2);
+  font-size: var(--text-meta);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.treasurer-page-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-4);
+}
+.treasurer-page-steps li { display: grid; align-content: start; gap: var(--space-1); }
+.treasurer-page-steps span { color: var(--color-fg-2); font-size: var(--text-read); line-height: var(--text-read--line-height); }
+.treasurer-page-intro .hint { margin: 0; }
+.treasurer-page .treasurer-panel { padding: 0; border: 0; background: none; }
+
+/*
+ * Rail footer: what is secondary to backing a stop. Crew membership, the public
+ * common-fund total and the way into the treasurer page sit at the foot of the
+ * rail, in label-sized type, with no frame of their own.
+ */
+.ng-sidebar > .rail-footer {
+  display: grid;
+  gap: var(--space-5);
+  margin-top: auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-2);
+}
+.rail-footer:not(:has(> *)) { display: none; }
+.rail-footer > .crew-supporter-public,
+.rail-footer > .treasurer-panel {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.ng-sidebar .rail-footer > .public-common-fund {
+  margin: 0;
+  color: var(--color-fg-2);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-variant-numeric: tabular-nums;
+}
+.ng-sidebar .rail-footer .treasurer-panel-heading h2 {
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: 500;
+}
+.rail-footer .treasurer-panel-heading .treasurer-panel-toggle {
+  width: auto;
+  min-height: 0;
+  color: var(--color-fg-2);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--color-line-strong);
+  text-underline-offset: 3px;
+}
+@media (hover: hover) {
+  .rail-footer .treasurer-panel-heading .treasurer-panel-toggle:hover { color: var(--color-fg); }
+}
+
+/*
+ * Map: the route and the stops are the subject. Project dots are context, in one
+ * neutral tone that stays under the route; they come forward only when pointed at.
+ */
+.leaflet-container .project-dot {
+  color: var(--color-fg-3);
+  opacity: 0.34;
+  transition: opacity var(--duration-base) var(--ease-out);
+}
+:root[data-theme="light"] .leaflet-container .project-dot { opacity: 0.42; }
+@media (hover: hover) {
+  .leaflet-container .project-dot:hover { color: var(--color-fg); opacity: 1; }
+}
+
+/*
+ * Treasurer page: the queue and the Captain reviews use the page's full width.
+ * The card was capped at 640px for the sidebar it used to live in. On the page a
+ * wide card splits in two: the proposal and the decision on the left, the
+ * evidence it cites on the right, so nothing stretches into long lines.
+ */
+.treasurer-page .captain-card {
+  max-width: none;
+}
+
+@media (min-width: 900px) {
+  .treasurer-page .captain-card:has(.captain-claims) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr auto auto;
+    grid-template-areas:
+      "head head"
+      "proposal evidence"
+      "decision evidence"
+      "answered answered";
+  }
+
+  .treasurer-page .captain-card:has(.captain-claims) > .captain-card-head { grid-area: head; }
+  .treasurer-page .captain-card:has(.captain-claims) > .captain-card-head + .captain-section { grid-area: proposal; align-content: start; }
+  .treasurer-page .captain-card:has(.captain-claims) > .captain-decision { grid-area: decision; align-content: end; }
+  .treasurer-page .captain-card:has(.captain-claims) > .captain-answered { grid-area: answered; }
+
+  .treasurer-page .captain-card > .captain-section:has(.captain-claims) {
+    grid-area: evidence;
+    align-content: start;
+    border-inline-start: 1px solid var(--color-line);
+  }
+
+  /* Pledge and date are short; the description gets the room it was missing. */
+  .treasurer-page .treasurer-queue-table th:nth-child(1) { width: 8rem; }
+  .treasurer-page .treasurer-queue-table th:nth-child(2) { width: 11rem; }
+  .treasurer-page .treasurer-queue-table th:nth-child(4) { width: 14rem; }
+}
+
+/*
+ * Treasurer page: one level of framing. The Captain review is the object on this
+ * page, so it keeps its frame; the intro and the queue around it lose theirs
+ * (a card inside a card inside the page said nothing extra).
+ */
+.treasurer-page .treasurer-page-intro,
+.treasurer-page .treasurer-panel .treasurer-panel-body .treasurer-queue {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.treasurer-page .treasurer-page-inner {
+  gap: var(--space-6);
+}
+
+.treasurer-page .treasurer-panel .treasurer-panel-body .treasurer-queue {
+  margin-top: var(--space-6);
+}
+
+/*
+ * In the demo view the page said "read-only, the key is needed" three times: in
+ * the intro, in the banner and above the queue. The banner says it once, as a
+ * plain note without the accent bar; the accent is for backing a stop.
+ */
+.treasurer-page .demo-treasurer-banner {
+  margin: 0;
+  border: 0;
+  color: var(--color-fg-2);
+}
+
+.treasurer-page:has(.demo-treasurer-banner) .treasurer-page-intro > .hint,
+.treasurer-page:has(.demo-treasurer-banner) [data-testid="treasurer-demo-readonly"],
+/* Already in the demo: the button that starts it has nothing left to do. */
+.treasurer-page:has(.demo-treasurer-banner) .demo-treasurer-entry {
+  display: none;
+}
+
+/* Stopover calendar (Bryntum, flag on only): the widget keeps its own theme, taken
+   from the shell's; around it, the rail's own type and spacing. */
+.escales-scheduler-lead { margin: 0 0 var(--space-2); }
+.escales-scheduler-bryntum {
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+}
+.escales-scheduler .escales-cabins { margin-top: var(--space-3); }
+.escales-scheduler .escales-cabins h3 {
+  margin: 0;
+  color: var(--color-fg);
+  font-size: var(--text-ui);
+  line-height: var(--text-ui--line-height);
+  font-weight: 600;
+}
+.escales-scheduler .escales-legs {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.escales-scheduler .escales-legs > li {
+  display: grid;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-line);
+}
+.escales-scheduler .escales-legs > li:last-child { padding-bottom: 0; border-bottom: 0; }
+
+/* The stopover calendar on the treasurer page: a panel like the others, as wide as the page. */
+.treasurer-page-inner > .escales-scheduler {
+  min-width: 0;
+  padding: var(--space-3);
+}
+.treasurer-page-inner > .escales-scheduler h2 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-panel-heading);
+  line-height: var(--text-panel-heading--line-height);
+  font-weight: 600;
 }

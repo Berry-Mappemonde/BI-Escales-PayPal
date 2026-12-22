@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { describe, expect, it, vi } from "vitest";
@@ -152,6 +152,204 @@ describe("ProjectList", () => {
     fireEvent.change(input, { target: { value: "1.234,56" } });
     expect(screen.getByText(/Invalid amount/)).toBeInTheDocument();
   });
+
+  it("shows English gear seed titles on the gear tab", async () => {
+    await i18n.changeLanguage("en");
+    const gearProjects = {
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [55.45, -20.88] },
+          properties: {
+            id: "gear-dive-computer-expedition",
+            title: "Ordinateur de plongée expedition",
+            funder: "Channel3",
+            project_kind: "gear_project",
+          },
+        },
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [57.65, -20.16] },
+          properties: {
+            id: "gear-dry-bag-expedition",
+            title: "Sacs étanches (lot expédition)",
+            funder: "Channel3",
+            project_kind: "gear_project",
+          },
+        },
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [49.29, -18.14] },
+          properties: {
+            id: "gear-marine-binoculars",
+            title: "Jumelles marines",
+            funder: "Channel3",
+            project_kind: "gear_project",
+          },
+        },
+      ],
+    };
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ProjectList projects={gearProjects} featureScope="gear" onFlyTo={() => {}} />
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByTestId("gear-list").querySelector("summary"));
+    expect(screen.getByText("Expedition dive computer")).toBeInTheDocument();
+    expect(screen.getByText("Dry bags (expedition lot)")).toBeInTheDocument();
+    expect(screen.getByText("Marine binoculars")).toBeInTheDocument();
+    expect(screen.queryByText("Ordinateur de plongée expedition")).toBeNull();
+  });
+
+  it("gear tab: a Channel3 item's picture leads its row; a row without one has no picture", async () => {
+    await i18n.changeLanguage("en");
+    const gear = (id, extra) => ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [55.45, -20.88] },
+      properties: { id, funder: "Channel3", project_kind: "gear_project", ...extra },
+    });
+    const gearProjects = {
+      features: [
+        gear("gear-with-photo", { title: "Dive computer", channel3_image_url: "https://img.example.test/dive.jpg" }),
+        gear("gear-no-photo", { title: "Dry bags", channel3_image_url: "" }),
+      ],
+    };
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ProjectList projects={gearProjects} featureScope="gear" onFlyTo={() => {}} />
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByTestId("gear-list").querySelector("summary"));
+
+    const withPhoto = within(screen.getByTestId("project-row-gear-with-photo"));
+    const photo = withPhoto.getByTestId("gear-row-photo");
+    expect(photo).toHaveAttribute("src", "https://img.example.test/dive.jpg");
+    expect(photo).toHaveAttribute("alt", "Dive computer");
+    expect(photo).toHaveAttribute("loading", "lazy");
+    expect(photo).toHaveAttribute("width", "32");
+    expect(photo).toHaveAttribute("height", "32");
+    // The picture is beside the row's button, not inside it, so the button's name is the title once.
+    expect(withPhoto.getByTestId("project-item-gear-with-photo")).toHaveAccessibleName(/^Dive computer/);
+    expect(within(withPhoto.getByTestId("project-item-gear-with-photo")).queryByRole("img")).toBeNull();
+
+    expect(within(screen.getByTestId("project-row-gear-no-photo")).queryByRole("img")).toBeNull();
+  });
+
+  it("projects tab: a project row never has a picture", async () => {
+    await i18n.changeLanguage("en");
+    const projects = {
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [1, 2] },
+          properties: { id: "p-1", title: "Reef survey", funder: "The Ocean Foundation", channel3_image_url: "https://img.example.test/x.jpg" },
+        },
+      ],
+    };
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ProjectList projects={projects} onFlyTo={() => {}} />
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByTestId("project-list").querySelector("summary"));
+    expect(within(screen.getByTestId("project-row-p-1")).queryByRole("img")).toBeNull();
+  });
+
+  it("gear tab: funded % visible, Page link hidden until fully funded", async () => {
+    await i18n.changeLanguage("fr");
+    const gearProjects = {
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [55.45, -20.88] },
+          properties: {
+            id: "gear-partial",
+            title: "Partial gear",
+            funder: "Channel3",
+            project_kind: "gear_project",
+            funded_pct: 42,
+            fully_funded: false,
+            channel3_buy_url: "https://buy.trychannel3.com/partial",
+            url: "https://buy.trychannel3.com/partial",
+          },
+        },
+      ],
+    };
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ProjectList projects={gearProjects} featureScope="gear" onFlyTo={() => {}} />
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByTestId("gear-list").querySelector("summary"));
+    expect(screen.getByTestId("gear-funded-pct")).toHaveTextContent(/42\s*% financés/);
+    expect(screen.queryByTestId("gear-page-link")).toBeNull();
+    expect(screen.queryByText("https://trychannel3.com")).toBeNull();
+  });
+
+  it("gear tab: shows Page link only when fully funded with a product URL", async () => {
+    await i18n.changeLanguage("en");
+    const gearProjects = {
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [57.65, -20.16] },
+          properties: {
+            id: "gear-full",
+            title: "Funded gear",
+            funder: "Channel3",
+            project_kind: "gear_project",
+            funded_pct: 100,
+            fully_funded: true,
+            channel3_buy_url: "https://buy.trychannel3.com/full",
+            url: "https://buy.trychannel3.com/full",
+          },
+        },
+      ],
+    };
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ProjectList projects={gearProjects} featureScope="gear" onFlyTo={() => {}} />
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByTestId("gear-list").querySelector("summary"));
+    const link = screen.getByTestId("gear-page-link");
+    expect(link).toHaveAttribute("href", "https://buy.trychannel3.com/full");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it.each(["javascript:alert(1)", "http://buy.trychannel3.com/http-only"])(
+    "gear tab: no Page link for unsafe URL %s when fully funded",
+    async (badUrl) => {
+      await i18n.changeLanguage("en");
+      const gearProjects = {
+        features: [
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [57.65, -20.16] },
+            properties: {
+              id: "gear-unsafe",
+              title: "Unsafe gear",
+              funder: "Channel3",
+              project_kind: "gear_project",
+              funded_pct: 100,
+              fully_funded: true,
+              channel3_buy_url: badUrl,
+              url: badUrl,
+            },
+          },
+        ],
+      };
+      render(
+        <I18nextProvider i18n={i18n}>
+          <ProjectList projects={gearProjects} featureScope="gear" onFlyTo={() => {}} />
+        </I18nextProvider>,
+      );
+      fireEvent.click(screen.getByTestId("gear-list").querySelector("summary"));
+      expect(screen.getByText("Unsafe gear")).toBeInTheDocument();
+      expect(screen.queryByTestId("gear-page-link")).toBeNull();
+    },
+  );
 
   it("épinglé depuis la carte : formulaire visible malgré le filtre recherche", async () => {
     await i18n.changeLanguage("fr");

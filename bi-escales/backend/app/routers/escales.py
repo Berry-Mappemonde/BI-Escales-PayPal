@@ -47,6 +47,7 @@ from app.escales.config import (
     kernel_evidence_enabled,
     load_config,
     naviguide_bridge_enabled,
+    paypal_js_v6_enabled,
     paypal_webhook_url,
     vault_enabled,
     vault_on_purchase_enabled,
@@ -54,6 +55,7 @@ from app.escales.config import (
     webhooks_enabled,
 )
 from app.escales.ledger import (
+    _leg_id,
     _project_fund_target,
     _unplaced_bucket,
     fund_for_milestone,
@@ -136,6 +138,7 @@ from app.escales.certificates import (
 )
 from app.escales.pledges import (
     IllegalTransition,
+    PledgeAlreadyFullyRefunded,
     PledgeNotFound,
     RefundRequestKeyRequired,
     admin_reauthorize_pledge,
@@ -398,13 +401,16 @@ class RefundIn(BaseModel):
         default=None,
     )
     request_key: Optional[str] = _text(
-        "Idempotency token when the Idempotency-Key header is absent.",
+        "Per-refund idempotency token; maps to PayPal-Request-Id "
+        "(refund-{pledge_id}-{request_key}). Replays return HTTP 200 with the existing pledge.",
         "refund-example",
         "Refund request key",
         default=None,
     )
     paypal_refund_id: Optional[str] = _text(
-        "Existing PayPal sandbox refund id when the treasurer records one.",
+        "PayPal refund resource id when reconciling a webhook-first refund. "
+        "On idempotent replay the public pledge includes refund_id; HTTP 409 responses "
+        "include paypal_refund_id when the pledge is already fully refunded.",
         "REFUND-example",
         "PayPal refund id",
         default=None,
@@ -484,6 +490,12 @@ class ClockSettleIn(BaseModel):
         "Optional simulated-clock moment. Requires ESCALES_CLOCK_NOW.",
         "2026-11-12T12:00:00Z",
         "Clock settle moment",
+        default=None,
+    )
+    milestone_id: Optional[str] = _text(
+        "Settle only this milestone; omitted settles all milestones.",
+        "dep-la-rochelle",
+        "Clock settle milestone id",
         default=None,
     )
 
@@ -596,6 +608,12 @@ class SubscriptionCreateIn(BaseModel):
                 "lang": "en",
             }
         )
+    )
+    plan_id: Optional[str] = _text(
+        "Optional PayPal sandbox plan id the buyer expects.",
+        "P-example",
+        "Subscription plan id",
+        default=None,
     )
     return_url: Optional[str] = _text(
         "Browser URL after the buyer approves the subscription.",
@@ -950,6 +968,7 @@ async def get_features():
         "card_fields": card_fields_enabled(),
         "vault_on_purchase": vault_on_purchase_enabled(),
         "wallet_pay": wallet_pay_enabled(),
+        "paypal_js_v6": paypal_js_v6_enabled(),
         "webhooks_enabled": webhooks_enabled(),
         "webhook_url": paypal_webhook_url(),
         "clock_pinned": clock_now_pinned(),
@@ -969,11 +988,14 @@ async def get_features():
         'Public prices for the simulated catalogue.',
         {'prices': []},
         schema_description='Public price list. No PayPal call.',
+        validation_loc=['query', 'lang'],
     ),
 )
-async def get_prices():
+async def get_prices(
+    lang: Annotated[Optional[str], query_param('Price language, en or fr.', 'en', 'Price language')] = None,
+):
     """Public prices. No PayPal call."""
-    return simulated_prices()
+    return simulated_prices(lang)
 
 
 def _clock_body() -> dict:
@@ -1010,7 +1032,7 @@ async def get_clock():
 )
 async def post_clock_settle(request: Request, payload: ClockSettleIn = ClockSettleIn()):
     """Settle departure pledges. Treasurer key. Uses the simulated clock."""
-    from app.escales.departure_clock import run_departure_clock
+    from app.escales.departure_clock import run_departure_clock, run_departure_clock_for_milestone
 
     _require_treasurer(request)
     settle_at = None
@@ -1024,7 +1046,11 @@ async def post_clock_settle(request: Request, payload: ClockSettleIn = ClockSett
     body = _clock_body()
     if settle_at is not None:
         body["now"] = settle_at.replace(microsecond=0).isoformat()
-    body["settled"] = await run_departure_clock(_paypal(), now=settle_at)
+    milestone_id = (payload.milestone_id or "").strip()
+    if milestone_id:
+        body["settled"] = await run_departure_clock_for_milestone(_paypal(), milestone_id, now=settle_at)
+    else:
+        body["settled"] = await run_departure_clock(_paypal(), now=settle_at)
     return body
 
 
@@ -1124,6 +1150,12 @@ async def post_pledge(body: PledgeIn, request: Request):
         )
     except (PayPalError, ValueError) as exc:
         raise _as_http(exc, lang=body.lang) from exc
+    # Demo treasurer mode: a pledge made without the treasurer key may later be played
+    # with by the browser that made it (and by no one else). Nothing else changes here.
+    if demo_treasurer_enabled() and (client_key or "").strip() and not _has_admin_key_header(request):
+        from app.escales.demo_play import mark_playable
+
+        doc = await mark_playable(doc)
     return await _public_pledge_with_fund(doc, lang=resolve_app_language(body.lang))
 
 
@@ -1263,10 +1295,26 @@ def _resolve_refund_request_key(request: Request, body: RefundIn) -> Optional[st
         schema_description='Refund result for a captured pledge.',
         validation_loc=['path', 'pledge_id'],
         body_description='Refund amount and optional clock or idempotency fields.',
+        extra_responses={
+            409: {
+                "description": (
+                    "Conflict: illegal state, duplicate amount without request_key, "
+                    "or pledge already fully refunded (body includes paypal_refund_id)."
+                ),
+            },
+        },
     ),
 )
 async def post_refund(pledge_id: Annotated[str, path_param('Ledger id of the captured pledge to refund.', 'pledge_example', 'Refund pledge id')], body: RefundIn, request: Request):
-    """Treasurer sandbox refund of a captured pledge."""
+    """Treasurer refund for a captured pledge (sandbox authorize-then-capture flow).
+
+    Idempotent replays (same ``request_key`` / ``Idempotency-Key`` or matching
+    ``paypal_refund_id``) return HTTP 200 and the public pledge; the pledge
+    ``refund_id`` field is the latest PayPal refund resource id.
+
+    When nothing remains refundable and the call is not a replay, HTTP 409 returns
+    ``detail`` plus ``paypal_refund_id`` (the PayPal refund id already on file).
+    """
     _require_treasurer(request)
     effective_at = None
     if (body.now or "").strip():
@@ -1284,6 +1332,16 @@ async def post_refund(pledge_id: Annotated[str, path_param('Ledger id of the cap
             effective_at=effective_at,
             request_key=_resolve_refund_request_key(request, body),
             paypal_refund_id=(body.paypal_refund_id or "").strip() or None,
+        )
+    except PledgeAlreadyFullyRefunded as exc:
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "pledge already fully refunded",
+                "paypal_refund_id": exc.paypal_refund_id,
+            },
         )
     except (PledgeNotFound, IllegalTransition, PayPalError, ValueError, RefundRequestKeyRequired) as exc:
         raise _money_http(exc) from exc
@@ -1587,7 +1645,11 @@ async def delete_invoice_route(invoice_id: Annotated[str, path_param('PayPal san
     ),
 )
 async def post_subscription_setup(request: Request):
-    """Idempotent Crew supporter product + monthly EUR plan (admin)."""
+    """Idempotent Crew membership product and 10 EUR per year plan, in both languages (admin).
+
+    This is the action that creates the current plans on a host. The earlier
+    5 EUR per month catalog is not touched.
+    """
     _require_treasurer(request)
     try:
         return await ensure_crew_supporter_catalog(_paypal())
@@ -1599,14 +1661,14 @@ async def post_subscription_setup(request: Request):
     '/paypal/subscriptions/plan',
     **route_docs(
         'Read the crew subscription plan',
-        'Public crew supporter plan id.',
+        'Public crew membership plan id.',
         {'plan_id': 'P-example'},
         schema_description='Read-only billing plan. No subscription is created.',
         validation_loc=['query', 'lang'],
     ),
 )
 async def get_crew_subscription_plan(lang: Annotated[Optional[str], query_param('Plan language, en or fr.', 'en', 'Subscription plan language')] = None):
-    """Public read-only Crew supporter billing plan id (hydrates from PayPal when needed)."""
+    """Public read-only Crew membership plan id (10 EUR per year); ``null`` until setup has run."""
     app_lang = resolve_app_language(lang)
     try:
         plan_id = await resolve_crew_supporter_plan_id(_paypal(app_lang), lang=app_lang)
@@ -1649,6 +1711,7 @@ async def post_subscription_create(request: Request, body: SubscriptionCreateIn 
             cancel_url=cancel,
             client_key=request.headers.get("paypal-request-id"),
             lang=app_lang,
+            expected_plan_id=body.plan_id,
         )
     except (PayPalError, ValueError) as exc:
         raise _as_http(exc, lang=app_lang) from exc
@@ -1730,6 +1793,25 @@ async def get_public_gear_list():
     """Expedition Gear projects (sandbox seed + optional Channel3 search when enabled)."""
     payload = await get_gear_feature_collection()
     return await sanitize_public_gear_collection(payload)
+
+
+@router.get(
+    '/expedition/cart',
+    **route_docs(
+        'Read the expedition cart',
+        'Expedition cart price table.',
+        {'items': []},
+        schema_description='Six gear lines and every voyage marina. No PayPal call.',
+        validation_loc=['query', 'lang'],
+    ),
+)
+async def get_expedition_cart(
+    lang: Annotated[Optional[str], query_param('Cart language, en or fr.', 'en', 'Expedition cart language')] = None,
+):
+    """Expedition cart price table: six gear lines and every voyage marina (QA R3b-2)."""
+    from app.expedition_cart import build_expedition_cart
+
+    return await build_expedition_cart(lang)
 
 
 @router.get(
@@ -1847,6 +1929,123 @@ async def get_public_common_fund():
         return to_public_fund(await fund_for_milestone("fonds-commun"))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Common fund not found") from exc
+
+
+# Upper bound on the funds one public summary reads, so the cost stays bounded.
+_PUBLIC_FUNDS_MAX = 60
+_PUBLIC_TOTAL_FIELDS = ("authorized_eur", "captured_eur", "refunded_eur")
+
+
+def _has_money(row: dict, fields: tuple[str, ...]) -> bool:
+    for field in fields:
+        try:
+            if float(str(row.get(field) or "0").replace(",", ".")) != 0:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+@router.get(
+    '/funds/public',
+    **route_docs(
+        'Read every public fund total',
+        'Public totals for stopovers, cabin legs, projects, and the common fund.',
+        {'currency': 'EUR', 'stops': [], 'legs': [], 'projects': [], 'truncated': False},
+        schema_description='Read-only public totals. No pledge id, name, or journal line.',
+    ),
+)
+async def get_public_funds():
+    """Every public total in one read: stopovers, cabin legs, donated-to projects, common fund.
+
+    Read-only, no key. It adds nothing that is not already public one fund at a
+    time: each row is built by the same code as ``GET /milestones/{id}/fund``
+    (``to_public_fund``), ``GET /projects/{id}/fund`` and ``GET /common-fund/fund``,
+    and carries amounts only: no pledge id, no name, no journal line. Only funds
+    that a pledge refers to are read, so the cost follows activity, not the
+    length of the route; funds with no money in them are left out.
+    """
+    stop_ids: list[str] = []
+    leg_ids: list[str] = []
+    project_ids: list[str] = []
+    for row in await get_ledger().list_pledges():
+        if not row:
+            continue
+        if str(row.get("kind") or "") == "project_pledge":
+            target = str(row.get("target_id") or "").strip()
+            if target and target not in project_ids:
+                project_ids.append(target)
+            continue
+        milestone = str(row.get("milestone_id") or "").strip()
+        if not milestone or _unplaced_bucket(milestone):
+            continue  # the common fund is always listed below
+        if milestone in stop_ids or milestone in leg_ids:
+            continue
+        (leg_ids if _leg_id(milestone) else stop_ids).append(milestone)
+
+    budget = _PUBLIC_FUNDS_MAX
+    truncated = False
+
+    async def fund_rows(ids: list[str]) -> list[dict]:
+        nonlocal budget, truncated
+        rows: dict[str, dict] = {}
+        for milestone in ids:
+            if budget <= 0:
+                truncated = True
+                break
+            # The single-fund route keeps a project fund behind the key; so does this one.
+            if await _project_fund_target(milestone):
+                continue
+            budget -= 1
+            try:
+                public = to_public_fund(await fund_for_milestone(milestone))
+            except LookupError:
+                continue
+            fund_id = str(public.get("milestone_id") or milestone)
+            if fund_id in rows or not _has_money(public, _PUBLIC_TOTAL_FIELDS):
+                continue  # two spellings of one stopover are one fund
+            rows[fund_id] = {
+                "milestone_id": milestone,
+                "fund_id": fund_id,
+                **{field: public[field] for field in _PUBLIC_TOTAL_FIELDS},
+            }
+        return sorted(rows.values(), key=lambda item: item["fund_id"])
+
+    stops = await fund_rows(stop_ids)
+    legs = await fund_rows(leg_ids)
+
+    projects: list[dict] = []
+    for project_id in project_ids:
+        if budget <= 0:
+            truncated = True
+            break
+        budget -= 1
+        try:
+            public = await get_public_project_fund(project_id)
+        except HTTPException:
+            continue
+        row = {
+            "project_id": project_id,
+            "amount_eur": str(public.get("amount_eur") or "0.00"),
+            "donation_count": int(public.get("donation_count") or 0),
+            "refunded_eur": str(public.get("refunded_eur") or "0.00"),
+        }
+        if row["donation_count"] or _has_money(row, ("amount_eur", "refunded_eur")):
+            projects.append(row)
+    projects.sort(key=lambda item: item["project_id"])
+
+    try:
+        common = to_public_fund(await fund_for_milestone("fonds-commun"))
+    except LookupError:
+        common = {}
+    return {
+        "currency": "EUR",
+        "stops": stops,
+        "legs": legs,
+        "projects": projects,
+        "common_fund": {field: str(common.get(field) or "0.00") for field in _PUBLIC_TOTAL_FIELDS},
+        "truncated": truncated,
+    }
 
 
 @router.post(

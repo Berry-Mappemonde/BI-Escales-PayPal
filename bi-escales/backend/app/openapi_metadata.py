@@ -107,6 +107,7 @@ def route_docs(
     validation_loc: Optional[list[Any]] = None,
     body_description: Optional[str] = None,
     body_example: Any = None,
+    extra_responses: Optional[dict[int, dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Decorator kwargs: summary, response text, and optional body docs."""
     # 422 stays FastAPI's generated response so HTTPValidationError remains a component.
@@ -115,6 +116,8 @@ def route_docs(
     responses: dict[int, dict[str, Any]] = {
         200: json_success(response_description, schema_description, example),
     }
+    if extra_responses:
+        responses.update(extra_responses)
     documented: dict[str, Any] = {
         "summary": summary,
         "response_description": response_description,

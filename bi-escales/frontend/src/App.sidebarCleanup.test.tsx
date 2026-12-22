@@ -109,7 +109,7 @@ describe("L-2 sidebar split", () => {
     document.body.className = "";
   });
 
-  it("keeps treasurer settings on the right and features on the left", async () => {
+  it("keeps features, settings and treasurer on the left and the pledge rail on the right", async () => {
     const user = userEvent.setup();
     render(
       <I18nextProvider i18n={i18n}>
@@ -118,13 +118,23 @@ describe("L-2 sidebar split", () => {
     );
 
     const sidebar = screen.getByTestId("ng-sidebar");
-    const settings = screen.getByTestId("ng-tools-panel");
+    const pledgeRail = screen.getByTestId("ng-tools-panel");
 
     expect(within(sidebar).getByTestId("captain-panel")).toBeInTheDocument();
     expect(within(sidebar).getByTestId("crew-supporter-public")).toBeInTheDocument();
-    expect(within(settings).getByTestId("treasurer-panel")).toBeInTheDocument();
-    expect(within(settings).getByTestId("ng-settings-controls")).toBeInTheDocument();
-    expect(within(sidebar).queryByTestId("treasurer-panel")).toBeNull();
+    expect(within(sidebar).getByTestId("treasurer-panel")).toBeInTheDocument();
+    expect(within(sidebar).getByTestId("theme-switch")).toBeInTheDocument();
+    expect(within(sidebar).getByRole("group", { name: "Language" })).toBeInTheDocument();
+    expect(within(pledgeRail).queryByTestId("treasurer-panel")).toBeNull();
+
+    // Crew membership and the treasurer entry are secondary: they close the rail, after the Captain.
+    const footer = within(sidebar).getByTestId("rail-footer");
+    expect(within(footer).getByTestId("crew-supporter-public")).toBeInTheDocument();
+    expect(within(footer).getByTestId("treasurer-panel")).toBeInTheDocument();
+    expect(
+      within(sidebar).getByTestId("captain-panel").compareDocumentPosition(footer)
+        & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: /marinas/i }));
     expect(within(sidebar).getByTestId("marinas-panel")).toBeInTheDocument();
@@ -152,7 +162,9 @@ describe("L-2 sidebar split", () => {
       </I18nextProvider>,
     );
     await user.click(screen.getByTestId("treasurer-panel-toggle"));
-    const treasurer = within(screen.getByTestId("ng-tools-panel")).getByTestId("treasurer-panel");
+    // Opening the treasurer moves it out of the sidebar into its own full-width page.
+    expect(within(screen.getByTestId("ng-sidebar")).queryByTestId("treasurer-panel")).toBeNull();
+    const treasurer = within(screen.getByTestId("treasurer-page")).getByTestId("treasurer-panel");
     const treasurerHeadings = within(treasurer).getAllByRole("heading", { level: 2 });
     expect(treasurerHeadings).toHaveLength(1);
     expect(treasurerHeadings[0]).toHaveTextContent(/treasurer/i);

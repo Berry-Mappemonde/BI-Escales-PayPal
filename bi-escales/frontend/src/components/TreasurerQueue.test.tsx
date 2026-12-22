@@ -5,11 +5,12 @@ import {
   approveCaptainReview,
   captainReview,
   capturePledge,
+  fetchSchedule,
   refundPledge,
   voidPledge,
 } from "../api/escales";
 import i18n from "../i18n";
-import { TreasurerQueue } from "./TreasurerQueue";
+import { formatPledgeCreatedAt, shortPledgeId, TreasurerQueue } from "./TreasurerQueue";
 
 vi.mock("../api/escales", () => ({
   approveCaptainReview: vi.fn(),
@@ -33,6 +34,149 @@ const pledge = {
 describe("TreasurerQueue", () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.useRealTimers());
+
+  describe("milestone shown per pledge", () => {
+    const rows = [
+      pledge,
+      { ...pledge, id: "p-2", milestone_id: "dep-ajaccio-corse" },
+      { ...pledge, id: "p-3", milestone_id: "leg-la-rochelle-ajaccio" },
+      { ...pledge, id: "p-4", milestone_id: "" },
+    ];
+    const stopNames = { "dep-la-rochelle": "La Rochelle", "dep-ajaccio-corse": "Ajaccio (Corse)" };
+
+    function show(names?: Record<string, string>) {
+      vi.mocked(captainReview).mockResolvedValue({ milestone_id: "dep-la-rochelle", proposal: "wait", pledge_ids: [] });
+      render(
+        <I18nextProvider i18n={i18n}>
+          <TreasurerQueue pledges={rows} adminKey="key" stopNames={names} onRefresh={() => {}} onUpdated={() => {}} />
+        </I18nextProvider>,
+      );
+    }
+
+    it("shows the stop name instead of the milestone id, and keeps the id as a tooltip", () => {
+      show(stopNames);
+      expect(screen.getByTestId("pledge-milestone-p-1")).toHaveTextContent(/^La Rochelle$/);
+      expect(screen.getByTestId("pledge-milestone-p-1")).toHaveAttribute("title", "dep-la-rochelle");
+      expect(screen.getByTestId("pledge-milestone-p-2")).toHaveTextContent(/^Ajaccio \(Corse\)$/);
+      expect(within(screen.getByTestId("queue-row-p-1")).queryByText("dep-la-rochelle")).toBeNull();
+    });
+
+    it("falls back to the id for a milestone the voyage does not know", () => {
+      show(stopNames);
+      expect(screen.getByTestId("pledge-milestone-p-3")).toHaveTextContent(/^leg-la-rochelle-ajaccio$/);
+      expect(screen.getByTestId("pledge-milestone-p-4")).toBeEmptyDOMElement();
+      expect(screen.getByTestId("pledge-milestone-p-4")).not.toHaveAttribute("title");
+    });
+
+    it("makes the stop name the row's main line when the pledge has no description", () => {
+      vi.mocked(captainReview).mockResolvedValue({ milestone_id: "dep-la-rochelle", proposal: "wait", pledge_ids: [] });
+      render(
+        <I18nextProvider i18n={i18n}>
+          <TreasurerQueue
+            pledges={[pledge, { ...pledge, id: "p-6", description: "" }, { ...pledge, id: "p-7", capture_id: "CAP-1" }]}
+            adminKey="key"
+            stopNames={stopNames}
+            onRefresh={() => {}}
+            onUpdated={() => {}}
+          />
+        </I18nextProvider>,
+      );
+      // With a description: description in bold, stop name as the footnote.
+      expect(within(screen.getByTestId("queue-row-p-1")).getByText("milles").tagName).toBe("STRONG");
+      expect(screen.getByTestId("pledge-milestone-p-1")).not.toHaveClass("queue-stop-primary");
+      // Without: no empty bold line, the stop name takes its place.
+      expect(screen.getByTestId("queue-row-p-6").querySelector("td:nth-child(3) strong")).toBeNull();
+      expect(screen.getByTestId("pledge-milestone-p-6")).toHaveClass("queue-stop-primary");
+      expect(screen.getByTestId("pledge-milestone-p-6")).toHaveTextContent(/^La Rochelle$/);
+      // No lone dash for a pledge PayPal has not captured; the capture id shows once there is one.
+      expect(screen.queryByTestId("capture-id-p-1")).toBeNull();
+      const descriptionCell = screen.getByTestId("queue-row-p-1").querySelector("td:nth-child(3)") as HTMLElement;
+      expect(descriptionCell.textContent).toBe("millesLa Rochelle");
+      expect(screen.getByTestId("capture-id-p-7")).toHaveTextContent("CAP-1");
+    });
+
+    it("shows ids when no stop names are known yet", () => {
+      show(undefined);
+      expect(screen.getByTestId("pledge-milestone-p-1")).toHaveTextContent(/^dep-la-rochelle$/);
+      expect(screen.getByTestId("pledge-milestone-p-2")).toHaveTextContent(/^dep-ajaccio-corse$/);
+    });
+
+    describe("Captain review cards", () => {
+      const leg = "leg-la-rochelle-to-ajaccio-corse";
+      const cabin = { ...pledge, id: "p-5", milestone_id: leg };
+
+      function showCards(names: Record<string, string> | undefined, pledges = [...rows, cabin]) {
+        vi.mocked(captainReview).mockResolvedValue({ milestone_id: "dep-la-rochelle", proposal: "wait", pledge_ids: [] });
+        render(
+          <I18nextProvider i18n={i18n}>
+            <TreasurerQueue pledges={pledges} adminKey="key" stopNames={names} onRefresh={() => {}} onUpdated={() => {}} />
+          </I18nextProvider>,
+        );
+      }
+
+      afterEach(async () => {
+        vi.mocked(fetchSchedule).mockResolvedValue({});
+        await i18n.changeLanguage("en");
+      });
+
+      it("names the stop under the heading and keeps the id as a tooltip", async () => {
+        await i18n.changeLanguage("en");
+        showCards(stopNames);
+        const card = screen.getByTestId("captain-card-dep-ajaccio-corse");
+        const name = within(card).getByTestId("captain-stop-dep-ajaccio-corse");
+        expect(name).toHaveTextContent(/^Ajaccio \(Corse\)$/);
+        expect(name).toHaveAttribute("title", "dep-ajaccio-corse");
+        expect(within(card).queryByText("dep-ajaccio-corse")).toBeNull();
+        expect(screen.getByTestId("captain-stop-dep-la-rochelle")).toHaveTextContent(/^La Rochelle$/);
+      });
+
+      it.each([
+        ["en", "Cabin: La Rochelle → Ajaccio (Corse)"],
+        ["fr", "Cabine : La Rochelle → Ajaccio (Corse)"],
+      ])("names both ends of a cabin leg (%s), on the card and in its row", async (lang, label) => {
+        await i18n.changeLanguage(lang);
+        showCards(stopNames);
+        const name = screen.getByTestId(`captain-stop-${leg}`);
+        expect(name.textContent).toBe(label);
+        expect(name).toHaveAttribute("title", leg);
+        expect(screen.getByTestId("pledge-milestone-p-5").textContent).toBe(label);
+        expect(screen.getByTestId("pledge-milestone-p-5")).toHaveAttribute("title", leg);
+      });
+
+      it("keeps the raw id when a cabin leg has an end the voyage does not know", async () => {
+        await i18n.changeLanguage("en");
+        const unknown = "leg-la-rochelle-to-atlantis";
+        showCards(stopNames, [{ ...pledge, id: "p-6", milestone_id: unknown }]);
+        expect(screen.getByTestId(`captain-stop-${unknown}`).textContent).toBe(unknown);
+        expect(screen.getByTestId(`captain-stop-${unknown}`)).toHaveAttribute("title", unknown);
+        expect(screen.getByTestId("pledge-milestone-p-6").textContent).toBe(unknown);
+      });
+
+      it("uses the schedule's name when the voyage has none, then the id", async () => {
+        await i18n.changeLanguage("en");
+        vi.mocked(fetchSchedule).mockResolvedValue({
+          milestones: [{ milestone_id: "dep-ajaccio-corse", name: "Ajaccio from the schedule" }],
+        } as Awaited<ReturnType<typeof fetchSchedule>>);
+        showCards(undefined);
+        expect(await screen.findByText("Ajaccio from the schedule")).toBe(
+          screen.getByTestId("captain-stop-dep-ajaccio-corse"),
+        );
+        expect(screen.getByTestId("captain-stop-dep-la-rochelle").textContent).toBe("dep-la-rochelle");
+      });
+
+      it("prefers the voyage's stop name over the schedule's", async () => {
+        await i18n.changeLanguage("en");
+        vi.mocked(fetchSchedule).mockResolvedValue({
+          milestones: [{ milestone_id: "dep-la-rochelle", name: "Schedule name" }],
+        } as Awaited<ReturnType<typeof fetchSchedule>>);
+        showCards(stopNames);
+        await waitFor(() => expect(fetchSchedule).toHaveBeenCalled());
+        await act(async () => {});
+        expect(screen.getByTestId("captain-stop-dep-la-rochelle").textContent).toBe("La Rochelle");
+        expect(screen.queryByText("Schedule name")).toBeNull();
+      });
+    });
+  });
   it("records review approval then captures on a separate button", async () => {
     await i18n.changeLanguage("fr");
     vi.mocked(captainReview).mockResolvedValue({
@@ -244,5 +388,51 @@ describe("TreasurerQueue", () => {
     fireEvent.click(screen.getByTestId("refund-p-1"));
     expect(refundPledge).not.toHaveBeenCalled();
   });
+
+  it.each(["en", "fr"] as const)(
+    "lists demo queue rows with short pledge id, localized created_at, and newest first (%s)",
+    async (lang) => {
+      const older = {
+        ...pledge,
+        id: "aaaa1111-older-pledge-id",
+        status: "authorized" as const,
+        created_at: "2026-11-01T10:00:00.000Z",
+      };
+      const newer = {
+        ...pledge,
+        id: "bbbb2222-newer-pledge-id",
+        status: "vaulted" as const,
+        created_at: "2026-11-08T14:30:00.000Z",
+      };
+      await i18n.changeLanguage(lang);
+      vi.mocked(captainReview).mockResolvedValue({
+        milestone_id: "dep-la-rochelle",
+        proposal: "capture",
+        pledge_ids: [],
+      });
+      render(
+        <I18nextProvider i18n={i18n}>
+          <TreasurerQueue
+            pledges={[older, newer]}
+            adminKey=""
+            demoTreasurer
+            onRefresh={() => {}}
+            onUpdated={() => {}}
+          />
+        </I18nextProvider>,
+      );
+      expect(screen.getByTestId("treasurer-demo-readonly")).toBeInTheDocument();
+      const rows = screen.getAllByTestId(/^queue-row-/);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toHaveAttribute("data-testid", "queue-row-bbbb2222-newer-pledge-id");
+      const shortNewer = screen.getByTestId("pledge-short-id-bbbb2222-newer-pledge-id");
+      expect(shortNewer).toHaveTextContent(shortPledgeId(newer.id));
+      expect(shortNewer).toHaveAttribute("title", newer.id);
+      expect(screen.getByTestId("pledge-created-bbbb2222-newer-pledge-id")).toHaveTextContent(
+        formatPledgeCreatedAt(newer.created_at, lang),
+      );
+      expect(screen.queryByTestId("capture-bbbb2222-newer-pledge-id")).toBeNull();
+    },
+  );
 
 });

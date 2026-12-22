@@ -24,10 +24,13 @@ from app.escales.config import (
     channel3_enabled,
     wishlists_enabled,
     elastic_evidence_enabled,
+    email_enabled,
     escales_enabled,
     kernel_evidence_enabled,
     limits_enabled,
     naviguide_bridge_enabled,
+    onboard_after_payment_enabled,
+    paypal_js_v6_enabled,
     paypal_sdk_reads_enabled,
     toolkit_enabled,
     vault_enabled,
@@ -37,6 +40,7 @@ from app.escales.config import (
     zapiper_enabled,
 )
 from app.escales.ledger import MongoLedger, get_ledger, reset_ledger
+from app.escales.paypal_apimatic_extras import apimatic_extras_enabled
 from app.escales.paypal_client import PayPalClient, read_capture_result
 from app.escales.pledges import authorize_pledge, capture_pledge, create_pledge
 from app.main import install_cors
@@ -50,6 +54,7 @@ FLAG_GETTERS = {
     "ESCALES_ENABLED": escales_enabled,
     "ESCALES_TOOLKIT_ENABLED": toolkit_enabled,
     "ESCALES_PAYPAL_SDK_ENABLED": paypal_sdk_reads_enabled,
+    "ESCALES_APIMATIC_EXTRAS_ENABLED": apimatic_extras_enabled,
     "ESCALES_NAVIGUIDE_ENABLED": naviguide_bridge_enabled,
     "ESCALES_ELASTIC_ENABLED": elastic_evidence_enabled,
     "ESCALES_KERNEL_ENABLED": kernel_evidence_enabled,
@@ -60,6 +65,7 @@ FLAG_GETTERS = {
     "ESCALES_CARD_FIELDS_ENABLED": card_fields_enabled,
     "ESCALES_VAULT_ON_PURCHASE_ENABLED": vault_on_purchase_enabled,
     "ESCALES_WALLET_PAY_ENABLED": wallet_pay_enabled,
+    "ESCALES_PAYPAL_JS_V6_ENABLED": paypal_js_v6_enabled,
     "ESCALES_WEBHOOKS_ENABLED": webhooks_enabled,
     "ESCALES_ZAPIER_ENABLED": zapiper_enabled,
     "ESCALES_LLM_ENABLED": llm_enabled,
@@ -67,6 +73,8 @@ FLAG_GETTERS = {
     "ESCALES_RATE_LIMIT_ENABLED": limits_enabled,
     "ESCALES_MARINA_PAYOUTS_ENABLED": marina_payouts_enabled,
     "ESCALES_PLATFORM_FEES_ENABLED": platform_fees_enabled,
+    "ESCALES_ONBOARD_AFTER_PAYMENT_ENABLED": onboard_after_payment_enabled,
+    "ESCALES_EMAIL_ENABLED": email_enabled,
 }
 
 

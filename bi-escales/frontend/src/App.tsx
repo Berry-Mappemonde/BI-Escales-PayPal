@@ -1,28 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatSettleCaptureNote } from "./api/settleCaptureNote";
-import { approveCrewSubscription, authorizePledge, fetchCrewSupporterPlan, fetchFund, fetchFeatures, fetchGearProjects, fetchHealthRetrying, fetchPrices, fetchPublicCommonFund, fetchSchedule, readCrewSubscribeReturn, readPaypalReturn, readVaultReturn, recordSpending, registerVault, settleClock } from "./api/escales";
+import { approveCrewSubscription, authorizePledge, fetchClock, fetchCrewSupporterPlan, fetchFund, fetchFeatures, fetchGearProjects, fetchHealthRetrying, fetchPrices, fetchPublicCommonFund, fetchSchedule, listMilestones, readCrewSubscribeReturn, readPaypalReturn, readVaultReturn, recordSpending, registerVault, settleClock } from "./api/escales";
 import { emitCrewSubscribeReturn } from "./paypal/crewSubscribeReturnEvents";
 import { emitPledgeReturn } from "./paypal/pledgeReturnEvents";
-import type { CaptainChatResponse, FundView, PublicPledge, ScheduleResponse } from "./api/types";
+import { notePayPalJsFeatures } from "./paypal/paypalJsVersion";
+import { hasAttempt, reconcileAttempt } from "./paypal/v6/checkoutAttempts";
+import type { CaptainChatResponse, FundView, Milestone, PublicPledge, ScheduleResponse } from "./api/types";
 import { EscalesPanel } from "./components/EscalesPanel";
 import { EscalePopup } from "./components/EscalePopup.jsx";
+import { MapLayerControl } from "./components/MapLayerControl";
+import type { MapLayerId, MapLayers } from "./components/MapLayerControl";
 import MarinasPanel from "./components/MarinasPanel.jsx";
+import ExpeditionCartPanel from "./components/ExpeditionCartPanel.jsx";
 import ProjectList from "./components/ProjectList.jsx";
 import { TreasurerPanel } from "./components/TreasurerPanel";
-import { ShellSettingsPanel } from "./components/ShellSettingsPanel";
 import { CrewSupporterPublicSection } from "./components/CrewSubscribeButton";
 import { HowItWorks } from "./components/stop/HowItWorks.jsx";
 import EscalesScheduler from "./components/escales/EscalesScheduler.jsx";
+import { PublicTotals } from "./components/PublicTotals";
 import { ToastContainer } from "./components/Toast";
+import { ShellSettings } from "./components/ShellSettings";
 import type { ToastItem } from "./components/Toast";
 import { usePledgeQueue } from "./hooks/usePledgeQueue";
 import { useTheme } from "./hooks/useTheme";
+import { boatPosition, departureDate } from "./voyage/boatPosition.js";
 import { MapScene } from "./map/MapScene.jsx";
 import { ficheMarinas, loadAllEscalesMarinasGeojson, loadEscaleFiche, loadEscaleMarinasGeojson } from "./marinas/escaleFiche.js";
+import { resolveBoatStop } from "./voyage/boatStop.js";
+import { publicCommonFundMessage } from "./utils/publicCommonFund";
+import { nextOpenStop } from "./voyage/nextStop.js";
+import { treasurerStopOverview } from "./voyage/treasurerStopOverview.js";
 import { fetchJson, sampleAt, voyageFromRoute } from "./voyage/loadVoyage.js";
 import { resolveDepartureT0 } from "./voyage/departureT0.js";
 import { isNarrowScreen } from "./utils/narrowScreen";
+import { stopNamesFromStops } from "./utils/milestoneLabel";
 import { formatCivilDate } from "./voyage/voyageClock.js";
 import { escaleArrivalIso, logbookEntriesForStop } from "./voyage/journalDisplay.js";
 import {
@@ -32,6 +44,9 @@ import {
 } from "./pledge/stopPledgeAmount.js";
 import "./styles/app.css";
 import "./styles/naviguide-shell.css";
+import "./styles/rails.css";
+import "./styles/map-overlays.css";
+import "./styles/mobile.css";
 
 type TabId = "voyage" | "marinas" | "gear";
 
@@ -43,7 +58,7 @@ type VoyageStop = {
   flags?: string[];
 };
 
-type FlyTarget = { lat: number; lon: number; ts: number };
+type FlyTarget = { id?: string; lat: number; lon: number; ts: number };
 
 /** Matches GET /milestones/{id}/fund treasurer gate (aggregate project + per-project ids). */
 function milestoneFundRequiresAdminKey(milestoneId: string): boolean {
@@ -51,10 +66,29 @@ function milestoneFundRequiresAdminKey(milestoneId: string): boolean {
   return token === "project" || token === "projet" || token.startsWith("projet-");
 }
 
+// Gear tab (Channel3 items placed on the map) stays hidden until local products tied to
+// stops are built (Clément, 10 Nov). The code is kept; the wishlist link stays visible.
+const GEAR_TAB_VISIBLE = false;
+/** Retry delay for the voyage clock while it has never answered (e.g. the API host is waking up). */
+const CLOCK_RETRY_MS = 10000;
+
 export default function App() {
   const { t, i18n } = useTranslation();
   const { theme, toggleTheme } = useTheme();
   const [tab, setTab] = useState<TabId>("voyage");
+  // One map: projects and marinas are layers the visitor switches, not a property of the tab.
+  const [layers, setLayers] = useState<MapLayers>({ projects: true, marinas: true });
+  const toggleLayer = useCallback(
+    (id: MapLayerId) => setLayers((current) => ({ ...current, [id]: !current[id] })),
+    [],
+  );
+  const selectTab = useCallback((next: TabId) => {
+    setTab(next);
+    // The Marinas list is about what the layer draws, so opening it shows the layer.
+    if (next === "marinas") {
+      setLayers((current) => (current.marinas ? current : { ...current, marinas: true }));
+    }
+  }, []);
   const [healthOk, setHealthOk] = useState<boolean | null>(null);
   const [hash, setHash] = useState(() => window.location.hash);
   const [adminKey, setAdminKey] = useState("");
@@ -72,6 +106,8 @@ export default function App() {
 
   const [routeFc, setRouteFc] = useState<unknown>(null);
   const [projects, setProjects] = useState<{ features?: unknown[] }>({ features: [] });
+  // True until the projects file has answered or failed: "0 projects" is not yet known.
+  const [projectsLoading, setProjectsLoading] = useState(true);
   const [devT0, setDevT0] = useState("");
   const [now, setNow] = useState(() => new Date());
   const [stop, setStop] = useState<VoyageStop | null>(null);
@@ -98,29 +134,50 @@ export default function App() {
   const [boatFund, setBoatFund] = useState<FundView | null | undefined>(undefined);
   const [publicCommonFund, setPublicCommonFund] = useState<FundView | null>(null);
   const [crewSubscribeNote, setCrewSubscribeNote] = useState<string | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [toolsOpen, setToolsOpen] = useState(true);
-  const sidebarPanelRef = useRef<HTMLElement>(null);
+  // On a phone the map comes first: both panels start closed and open on demand.
+  const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrowScreen());
+  const [toolsOpen, setToolsOpen] = useState(() => !isNarrowScreen());
+  const toolsPanelRef = useRef<HTMLElement>(null);
   const [panelFocusRequest, setPanelFocusRequest] = useState(0);
   const [allMarinas, setAllMarinas] = useState<{ type: string; features?: unknown[] }>({
     type: "FeatureCollection",
     features: [],
   });
   const [treasurerOpen, setTreasurerOpen] = useState(false);
+  const treasurerBackRef = useRef<HTMLButtonElement>(null);
   const [bryntumEnabled, setBryntumEnabled] = useState(false);
   const [wishlistsEnabled, setWishlistsEnabled] = useState(false);
   const [schedule, setSchedule] = useState<ScheduleResponse | null>(null);
+  // False until the schedule request has answered or failed: until then the next
+  // open stop is not known, and "Back the next stop" must not name one.
+  const [scheduleSettled, setScheduleSettled] = useState(false);
+  // The API's clock and milestones: what the stop sheet's status chip is built from.
+  const [apiNow, setApiNow] = useState<string | null>(null);
+  // False until the clock request has answered or failed. Until then the voyage
+  // clock shows a placeholder: with a demo clock the browser's own time would
+  // flash a date and a distance that the answer then replaces.
+  const [milestones, setMilestones] = useState<Milestone[] | null>(null);
 
   const prod = Boolean(import.meta.env.PROD);
   const t0 = resolveDepartureT0(prod, devT0 || undefined);
   const lang = i18n.language?.startsWith("en") ? "en" : "fr";
   const voyage = useMemo(
-    () => (routeFc ? voyageFromRoute(routeFc, t0) : null),
-    [routeFc, t0],
+    () => (routeFc ? voyageFromRoute(routeFc, t0, schedule) : null),
+    // Not `schedule` itself: a price refresh copies it without changing the times.
+    [routeFc, t0, schedule?.export, schedule?.legs],
   );
+  // The left rail follows the API's clock, so it cannot contradict the stop
+  // statuses, which are computed from that same clock. No time at all while the
+  // API clock is unavailable. Browser time must never stand in for a pinned demo clock.
+  const voyageNow = useMemo(() => {
+    const fromApi = apiNow ? new Date(apiNow) : null;
+    if (fromApi && Number.isFinite(fromApi.getTime())) return fromApi;
+    return null;
+  }, [apiNow]);
+  const voyageClockReady = voyageNow !== null;
   const sample = useMemo(
-    () => (voyage ? sampleAt(voyage.clock, now) : null),
-    [voyage, now],
+    () => (voyage && voyageNow ? sampleAt(voyage.clock, voyageNow) : null),
+    [voyage, voyageNow],
   );
   const cumNm = Number(sample?.sailNm ?? sample?.cumNm ?? 0);
   const countdownHours =
@@ -128,6 +185,9 @@ export default function App() {
       ? Math.max(0, Math.round(Number(sample.countdownHours)))
       : null;
   const sailedNm = Number.isFinite(cumNm) ? cumNm.toFixed(1).replace(/\.0$/, "") : "—";
+  // Where the boat is, in words: the map shows it, this line says it. The clock
+  // keeps the schedule's times once it is loaded, as the stop statuses do.
+  const boatWhere = useMemo(() => boatPosition(voyage?.stops, sample), [voyage?.stops, sample]);
   const sheetArrivalIso = useMemo(
     () => (stop?.milestoneId && schedule ? escaleArrivalIso(schedule, stop.milestoneId) : ""),
     [stop?.milestoneId, schedule],
@@ -169,6 +229,9 @@ export default function App() {
     void fetchJson("/bi-projects.geojson")
       .then((base) => {
         if (cancelled) return;
+        // Show the base projects at once; the gear projects join them when they arrive.
+        setProjects(base as { features?: unknown[] });
+        setProjectsLoading(false);
         void fetchGearProjects().then((gear) => {
           if (cancelled) return;
           const baseFeatures = Array.isArray((base as { features?: unknown[] })?.features)
@@ -192,9 +255,15 @@ export default function App() {
           if (!cancelled) setProjects(base as { features?: unknown[] });
         });
       })
-      .catch(() => setProjects({ features: [] }));
+      .catch(() => {
+        if (cancelled) return;
+        setProjects({ features: [] });
+        setProjectsLoading(false);
+      });
     void fetchFeatures()
       .then((flags) => {
+        // Tells the PayPal buttons which browser SDK to use (v5 unless paypal_js_v6 is on).
+        notePayPalJsFeatures(flags);
         if (cancelled) return;
         setBryntumEnabled(Boolean(flags.bryntum));
         setWishlistsEnabled(Boolean(flags.wishlists));
@@ -202,6 +271,7 @@ export default function App() {
         setDemoTreasurerAvailable(Boolean(flags.demo_treasurer));
       })
       .catch(() => {
+        notePayPalJsFeatures(null);
         if (!cancelled) {
           setBryntumEnabled(false);
           setClockPinned(false);
@@ -220,9 +290,52 @@ export default function App() {
       })
       .catch(() => {
         if (!cancelled) setSchedule(null);
+      })
+      .finally(() => {
+        if (!cancelled) setScheduleSettled(true);
       });
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Until the API clock has answered once, a failed or timed-out request
+    // (a host waking up) is retried sooner than the regular minute.
+    let answered = false;
+    let retry: number | undefined;
+    const syncClock = () => {
+      window.clearTimeout(retry);
+      void fetchClock()
+        .then((clock) => {
+          if (cancelled) return;
+          if (!clock?.now || !Number.isFinite(Date.parse(clock.now))) throw new Error("Voyage clock unavailable");
+          setApiNow(clock.now);
+          answered = true;
+        })
+        .catch(() => {
+          // Keep the last API answer, or the placeholder until the host wakes up.
+          if (cancelled) return;
+          if (!answered) retry = window.setTimeout(syncClock, CLOCK_RETRY_MS);
+        });
+    };
+    const sync = () => {
+      syncClock();
+      void listMilestones()
+        .then((rows) => {
+          if (!cancelled && Array.isArray(rows)) setMilestones(rows);
+        })
+        .catch(() => {
+          /* cancelled stops are then unknown here; the sheet still refuses them */
+        });
+    };
+    sync();
+    const id = window.setInterval(sync, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      window.clearTimeout(retry);
     };
   }, []);
 
@@ -291,7 +404,7 @@ export default function App() {
   useEffect(() => {
     if (hash === "#tresorier") {
       setTreasurerOpen(true);
-      setToolsOpen(true);
+      setSidebarOpen(true);
     }
   }, [hash]);
 
@@ -330,6 +443,10 @@ export default function App() {
     };
   }, [milestoneId, pledges, treasurerOpen, adminKey, demoTreasurer]);
 
+  useEffect(() => {
+    if (treasurerOpen) treasurerBackRef.current?.focus({ preventScroll: true });
+  }, [treasurerOpen]);
+
   const startDemoTreasurer = useCallback(() => {
     setAdminKey("");
     setDemoTreasurer(true);
@@ -338,7 +455,7 @@ export default function App() {
 
   // After the render, because the panel may only just have reopened.
   useEffect(() => {
-    if (panelFocusRequest) sidebarPanelRef.current?.focus({ preventScroll: true });
+    if (panelFocusRequest) toolsPanelRef.current?.focus({ preventScroll: true });
   }, [panelFocusRequest]);
 
   const chooseStop = (next: VoyageStop) => {
@@ -346,14 +463,40 @@ export default function App() {
     setMilestoneId(next.milestoneId);
     if (tab !== "voyage") setTab("voyage");
     if (isNarrowScreen()) {
-      setToolsOpen(false);
-      setSidebarOpen(true);
+      setSidebarOpen(false);
+      setToolsOpen(true);
       setPanelFocusRequest((count) => count + 1);
     }
     if (Number.isFinite(next.lat) && Number.isFinite(next.lon)) {
       setFlyTo({ lat: next.lat, lon: next.lon, ts: Date.now() });
     }
   };
+
+  // The default target of "back a stop": the first stop the boat has not reached and
+  // that is not cancelled, by the same clock and schedule as the sheet's status chip.
+  // If the schedule request failed there is no status to contradict, so the boat's
+  // stop stands in. While it is still on its way, no stop is named at all: the boat's
+  // stop is often one the schedule says is already reached.
+  const nextStop = useMemo(
+    () =>
+      (!voyageNow
+        ? null // the clock is on its way: no stop is named from the browser's time
+        : schedule
+          ? nextOpenStop(voyage?.stops, schedule, apiNow ?? voyageNow.toISOString(), milestones)
+          : scheduleSettled
+            ? resolveBoatStop(voyage?.stops, sample)
+            : null) as VoyageStop | null,
+    [voyage?.stops, schedule, scheduleSettled, apiNow, voyageNow, milestones, sample],
+  );
+
+  const locateBoat = useCallback(() => {
+    const target = resolveBoatStop(voyage?.stops, sample);
+    if (!target) return;
+    chooseStop(target);
+    if (sample && Number.isFinite(sample.lat) && Number.isFinite(sample.lon)) {
+      setFlyTo({ lat: sample.lat, lon: sample.lon, ts: Date.now() });
+    }
+  }, [voyage?.stops, sample]);
 
   const onSchedulePick = (event: { milestoneId?: string; lat?: number; lon?: number; name?: string }) => {
     if (!event?.milestoneId) return;
@@ -370,9 +513,12 @@ export default function App() {
     });
   };
 
+  // Bumped after each pledge, so "Where the money goes" reads its totals again if it is open.
+  const [totalsRefresh, setTotalsRefresh] = useState(0);
   const onAuthorized = useCallback((pledge: PublicPledge) => {
     updatePledge(pledge);
     setPaypalNote("authorized");
+    setTotalsRefresh((count) => count + 1);
     void refresh();
   }, [refresh, updatePledge]);
 
@@ -481,7 +627,10 @@ export default function App() {
       }
       if (!vaultParsed.pledgeId) return undefined;
       setPaypalNote("vaulting");
-      void registerVault(vaultParsed.pledgeId, vaultParsed.approvalTokenId)
+      // A checkout started by the v6 path shares one server reconciliation with its PayPal session.
+      void (hasAttempt(vaultParsed.pledgeId)
+        ? reconcileAttempt(vaultParsed.pledgeId, true, vaultParsed.approvalTokenId)
+        : registerVault(vaultParsed.pledgeId, vaultParsed.approvalTokenId))
         .then((pledge) => {
           pledgeQueueRef.current.updatePledge(pledge);
           void pledgeQueueRef.current.refresh();
@@ -513,7 +662,7 @@ export default function App() {
     }
     if (!parsed.pledgeId) return;
     setPaypalNote("authorizing");
-    void authorizePledge(parsed.pledgeId)
+    void (hasAttempt(parsed.pledgeId) ? reconcileAttempt(parsed.pledgeId) : authorizePledge(parsed.pledgeId))
       .then((pledge) => {
         pledgeQueueRef.current.updatePledge(pledge);
         void pledgeQueueRef.current.refresh();
@@ -611,8 +760,8 @@ export default function App() {
     Array.isArray(allMarinas?.features) && allMarinas.features.length > 0
       ? allMarinas
       : stopMarinaFeatures;
-  const onFlyTo = (_id: string, lat: number, lon: number) => {
-    setFlyTo({ lat, lon, ts: Date.now() });
+  const onFlyTo = (id: string, lat: number, lon: number) => {
+    setFlyTo({ id, lat, lon, ts: Date.now() });
   };
 
   const dismissToast = useCallback((id: string) => {
@@ -670,17 +819,50 @@ export default function App() {
     if (tab === "gear") {
       return { ...projects, features: all.filter((row) => isGear(row)) };
     }
-    if (tab === "voyage") {
-      return { ...projects, features: all.filter((row) => !isGear(row)) };
-    }
-    return { ...projects, features: [] };
+    return { ...projects, features: all.filter((row) => !isGear(row)) };
   }, [projects, tab]);
+
+  // Channel3 pictures by gear project id, for lists that only know the id (the cart).
+  const gearImages = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const row of Array.isArray(projects?.features) ? projects.features : []) {
+      const props = (row as { properties?: { id?: string; channel3_image_url?: string | null } })?.properties;
+      if (props?.id && props.channel3_image_url) out[props.id] = props.channel3_image_url;
+    }
+    return out;
+  }, [projects]);
+
+  // The treasurer's calendar: has the boat reached each stop, and which held pledges wait there.
+  const stopOverview = useMemo(
+    () => (schedule ? treasurerStopOverview(schedule, apiNow ?? now.toISOString(), milestones, pledges) : null),
+    [schedule, apiNow, now, milestones, pledges],
+  );
+
+  // The treasurer reads stop names, not milestone ids; the voyage already has them.
+  const stopNames = useMemo(() => stopNamesFromStops(voyage?.stops), [voyage?.stops]);
+
+  // For the public totals: a project's title by id, and a stop's sheet by milestone id.
+  const projectTitles = useMemo(() => {
+    const out = new Map<string, string>();
+    for (const row of Array.isArray(projects?.features) ? projects.features : []) {
+      const props = (row as { properties?: { id?: string; title?: string } })?.properties;
+      if (props?.id && props.title) out.set(String(props.id), String(props.title));
+    }
+    return out;
+  }, [projects]);
+  const projectTitle = useCallback((id: string) => projectTitles.get(id), [projectTitles]);
+  const openStopById = (id: string) => {
+    const match = (voyage?.stops || []).find((row: VoyageStop) => row.milestoneId === id);
+    if (match) chooseStop(match);
+  };
 
   const treasurerPanel = (
     <TreasurerPanel
       open={treasurerOpen}
       onOpenChange={onTreasurerOpenChange}
       demoMode={demoTreasurer}
+      demoStopAvailable={demoTreasurerAvailable}
+      stopNames={stopNames}
       adminKey={adminKey}
       onAdminKeyChange={setAdminKey}
       settleBusy={settleBusy}
@@ -725,7 +907,12 @@ export default function App() {
   );
 
   return (
-    <div className="ng-shell" data-testid="ng-shell">
+    <div
+      className="ng-shell"
+      data-testid="ng-shell"
+      data-rail={sidebarOpen ? "open" : "closed"}
+      data-sheet={toolsOpen ? "open" : "closed"}
+    >
       <div className="ng-map-layer">
         <MapScene
           segments={voyage?.segments || []}
@@ -733,11 +920,12 @@ export default function App() {
           boat={sample && Number.isFinite(sample.lat) ? { lat: sample.lat, lon: sample.lon, bearing: sample.bearing } : null}
           projects={mapProjects}
           marinas={marinaFeatures}
-          showProjects={tab === "voyage" || tab === "gear"}
-          showMarinas={tab === "marinas"}
+          showProjects={layers.projects}
+          showMarinas={layers.marinas}
           flyTo={flyTo}
           theme={theme}
           onSelectStop={chooseStop}
+          onSelectBoat={locateBoat}
           onFlyTo={onFlyTo}
           contributor={contributor}
           onPledgeAuthorized={onAuthorized}
@@ -746,6 +934,16 @@ export default function App() {
             if (props?.id) setSelectedProjectId(props.id);
           }}
         />
+        {/* Phone only, while the rail is closed (CSS): the first screen is the map, and
+            without this nothing on it says which product this is. */}
+        <p className="ng-map-brand" data-testid="ng-map-brand">
+          <svg width="16" height="16" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <path d="M16 3v19H5L16 3Z" fill="currentColor" />
+            <path d="m19 8 8 14h-8V8Z" fill="currentColor" opacity=".6" />
+            <path d="M4 25h24l-5 4H9l-5-4Z" fill="currentColor" />
+          </svg>
+          <span>BI Escales</span>
+        </p>
         <button
           type="button"
           className={`ng-sidebar-toggle ng-sidebar-toggle--left${sidebarOpen ? " is-open" : ""}`}
@@ -754,8 +952,12 @@ export default function App() {
           aria-label={sidebarOpen ? t("app.sidebarCollapse") : t("app.sidebarExpand")}
           onClick={() => setSidebarOpen((open) => !open)}
         >
-          {sidebarOpen ? "◀" : "▶"}
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+            <path d={sidebarOpen ? "m10 3.5-4.5 4.5 4.5 4.5" : "m6 3.5 4.5 4.5-4.5 4.5"} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
+
+        <MapLayerControl layers={layers} onToggle={toggleLayer} />
 
         <button
           type="button"
@@ -765,7 +967,9 @@ export default function App() {
           aria-label={toolsOpen ? t("app.toolsCollapse") : t("app.toolsExpand")}
           onClick={() => setToolsOpen((open) => !open)}
         >
-          {toolsOpen ? "▶" : "⚙"}
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+            <path d={toolsOpen ? "m6 3.5 4.5 4.5-4.5 4.5" : "m10 3.5-4.5 4.5 4.5 4.5"} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
       </div>
 
@@ -773,41 +977,47 @@ export default function App() {
 
 
       <aside
-        ref={sidebarPanelRef}
-        tabIndex={-1}
-        className={`ng-sidebar panel${sidebarOpen ? "" : " ng-collapsed"}`}
+        className={`ng-sidebar${sidebarOpen ? "" : " ng-collapsed"}`}
         data-testid="ng-sidebar"
       >
-        <div className="rail-masthead">
+        <header className="rail-masthead">
           <div className="ng-shell-header">
-            <svg className="voyage-emblem" width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <svg className="voyage-emblem" width="20" height="20" viewBox="0 0 32 32" fill="none" aria-hidden="true">
               <path d="M16 3v19H5L16 3Z" fill="currentColor" />
               <path d="m19 8 8 14h-8V8Z" fill="currentColor" opacity=".6" />
               <path d="M4 25h24l-5 4H9l-5-4Z" fill="currentColor" />
             </svg>
-            <h1 aria-label={t("app.title")}>
-              BI Escales <small>{t("app.subtitle")}</small>
-            </h1>
+            <h1 aria-label={t("app.title")}>BI Escales</h1>
           </div>
-        </div>
+          {/* App settings: their own group, outside the visitor tools below. */}
+          <ShellSettings theme={theme} onToggleTheme={toggleTheme} />
+          <p className="rail-tagline">{t("app.subtitle")}</p>
+        </header>
         <div className="ng-tab-bar" role="tablist">
           <button type="button" role="tab" aria-selected={tab === "voyage"} className={tab === "voyage" ? "active" : ""} onClick={() => setTab("voyage")}>
             {t("tabs.voyage")}
           </button>
-          <button type="button" role="tab" aria-selected={tab === "marinas"} className={tab === "marinas" ? "active" : ""} onClick={() => setTab("marinas")}>
+          <button type="button" role="tab" aria-selected={tab === "marinas"} className={tab === "marinas" ? "active" : ""} onClick={() => selectTab("marinas")}>
             {t("tabs.marinas")}
           </button>
-          <button type="button" role="tab" aria-selected={tab === "gear"} className={tab === "gear" ? "active" : ""} onClick={() => setTab("gear")}>
-            {t("tabs.gear")}
-          </button>
+          {GEAR_TAB_VISIBLE && wishlistsEnabled ? (
+            <button type="button" role="tab" aria-selected={tab === "gear"} className={tab === "gear" ? "active" : ""} onClick={() => setTab("gear")}>
+              {t("tabs.gear")}
+            </button>
+          ) : null}
         </div>
         {wishlistsEnabled ? (
           <p className="wishlists-nav" data-testid="wishlists-nav-link">
             <a href="/escales/wishlists">{t("wishlists.navLink")}</a>
           </p>
         ) : null}
-        <p className="ng-clock-line voyage-clock" data-testid="voyage-clock">
-          {countdownHours !== null ? (
+        <p
+          className="ng-clock-line voyage-clock"
+          data-testid="voyage-clock"
+          aria-busy={voyageClockReady ? undefined : true}
+          aria-label={voyageClockReady ? undefined : t("clock.pending")}
+        >
+          {voyageClockReady && countdownHours !== null ? (
             <span className="voyage-clock-countdown">
               {t("clock.waiting", {
                 days: Math.floor(countdownHours / 24),
@@ -815,11 +1025,34 @@ export default function App() {
               })}
             </span>
           ) : null}
-          <span className="voyage-clock-date">{formatCivilDate(sample?.iso, lang)}</span>
+          <span className="voyage-clock-date">{voyageClockReady ? formatCivilDate(sample?.iso, lang) : "—"}</span>
           <span className="voyage-clock-distance">
-            {t("clock.sailed", { nm: sailedNm })} · {t("clock.simulated")}
+            {voyageClockReady ? `${t("clock.sailed", { nm: sailedNm })} · ${t("clock.simulated")}` : "—"}
           </span>
         </p>
+        <p className="ng-clock-line voyage-where" data-testid="voyage-where">
+          {boatWhere ? (
+            <span className="voyage-clock-date voyage-boat-position" data-testid="voyage-boat-position">
+              {boatWhere.kind === "underway"
+                ? t("clock.boatUnderway", { from: boatWhere.from, to: boatWhere.to })
+                : t(boatWhere.kind === "waiting" ? "clock.boatWaiting" : "clock.boatAtStop", { stop: boatWhere.stop })}
+            </span>
+          ) : null}
+          <span className="voyage-clock-date" data-testid="voyage-departure">
+            {t("clock.departure", { date: departureDate(schedule, t0, lang) })}
+          </span>
+        </p>
+        {!prod ? (
+          <label className="dev-t0">
+            {t("clock.devT0")}
+            <input
+              type="text"
+              value={devT0 || t0}
+              onChange={(event) => setDevT0(event.target.value)}
+              aria-label={t("clock.devT0")}
+            />
+          </label>
+        ) : null}
         {tab === "voyage" ? (
           <>
             <EscalesPanel
@@ -828,22 +1061,11 @@ export default function App() {
               onMilestoneId={setMilestoneId}
               onSuggested={onSuggested}
               onAuthorized={onAuthorized}
+              onLocateBoat={locateBoat}
             />
-            <CrewSupporterPublicSection adminKey={adminKey.trim() || undefined} />
-            {publicCommonFund ? (
-              <p className="hint public-common-fund" data-testid="public-common-fund">
-                {t("fund.publicCommon", {
-                  balance: Number.isFinite(Number(publicCommonFund.balance_eur))
-                    ? new Intl.NumberFormat(lang, {
-                        style: "currency",
-                        currency: publicCommonFund.currency,
-                      }).format(Number(publicCommonFund.balance_eur))
-                    : `${publicCommonFund.balance_eur} ${publicCommonFund.currency}`,
-                })}
-              </p>
-            ) : null}
             <ProjectList
               projects={projects}
+              loading={projectsLoading}
               featureScope="projects"
               selectedProjectId={selectedProjectId}
               onSelectProject={setSelectedProjectId}
@@ -851,40 +1073,21 @@ export default function App() {
               onFlyTo={onFlyTo}
               onAuthorized={onAuthorized}
             />
+            <PublicTotals
+              stopNames={stopNames}
+              projectTitle={projectTitle}
+              onSelectStop={openStopById}
+              refreshToken={totalsRefresh}
+            />
             {bryntumEnabled && schedule ? (
               <EscalesScheduler
                 schedule={schedule}
                 planningEnabled
+                clockNow={voyageNow}
                 onSelectEscale={onSchedulePick}
                 onAuthorized={onAuthorized}
               />
             ) : null}
-            {stop ? (
-              <EscalePopup
-                stop={stop}
-                fiche={fiche}
-                loading={ficheLoading}
-                error={ficheError}
-                onClose={() => setStop(null)}
-                arrivalIso={sheetArrivalIso}
-                logbookEntries={sheetLogbook}
-                priceCatalog={schedule?.prices}
-                schedule={schedule}
-                pledge={{
-                  amount,
-                  milestoneId,
-                  contributor,
-                  kind,
-                  onAmount: setAmount,
-                  onMilestoneId: setMilestoneId,
-                  onContributor: setContributor,
-                  onKind,
-                }}
-                onPledgeAuthorized={onAuthorized}
-              />
-            ) : (
-              <HowItWorks />
-            )}
           </>
         ) : null}
         {tab === "marinas" ? (
@@ -896,35 +1099,146 @@ export default function App() {
             onAuthorized={onAuthorized}
           />
         ) : null}
-        {tab === "gear" ? (
-          <ProjectList
-            projects={projects}
-            featureScope="gear"
-            selectedProjectId={selectedProjectId}
-            onSelectProject={setSelectedProjectId}
-            contributor={contributor}
-            onFlyTo={onFlyTo}
-            onAuthorized={onAuthorized}
-          />
+        {GEAR_TAB_VISIBLE && tab === "gear" && wishlistsEnabled ? (
+          <>
+            <ProjectList
+              projects={projects}
+              featureScope="gear"
+              selectedProjectId={selectedProjectId}
+              onSelectProject={setSelectedProjectId}
+              contributor={contributor}
+              onFlyTo={onFlyTo}
+              onAuthorized={onAuthorized}
+            />
+            <ExpeditionCartPanel images={gearImages} />
+          </>
         ) : null}
+        {/* Secondary to backing a stop: membership, public total, treasurer entry. */}
+        <div className="rail-footer" data-testid="rail-footer">
+          {tab === "voyage" ? (
+            <>
+              <CrewSupporterPublicSection adminKey={adminKey.trim() || undefined} />
+              {publicCommonFund ? (
+                <p className="hint public-common-fund" data-testid="public-common-fund">
+                  {publicCommonFundMessage(publicCommonFund, lang, t)}
+                </p>
+              ) : null}
+            </>
+          ) : null}
+          {treasurerOpen ? null : treasurerPanel}
+        </div>
       </aside>
 
+      {/* Phone only (hidden by CSS on wide screens): the bottom sheet's handle. */}
+      <button
+        type="button"
+        className="ng-sheet-handle"
+        data-testid="ng-sheet-handle"
+        aria-expanded={toolsOpen}
+        aria-controls="ng-tools-panel"
+        onClick={() => setToolsOpen((open) => !open)}
+      >
+        <span className="ng-sheet-grabber" aria-hidden="true" />
+        <span className="ng-sheet-label">{stop ? stop.name : t("app.sheetLabel")}</span>
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+          <path d="m3.5 10 4.5-4.5 4.5 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+
       <aside
-        className={`ng-tools-panel ng-settings-panel${toolsOpen ? "" : " ng-collapsed"}`}
+        ref={toolsPanelRef}
+        id="ng-tools-panel"
+        tabIndex={-1}
+        className={`ng-tools-panel${toolsOpen ? "" : " ng-collapsed"}`}
         data-testid="ng-tools-panel"
         aria-hidden={!toolsOpen}
       >
-        <ShellSettingsPanel
-          prod={prod}
-          devT0={devT0}
-          t0={t0}
-          onDevT0Change={setDevT0}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-        >
-          {treasurerPanel}
-        </ShellSettingsPanel>
+        {stop ? (
+          <EscalePopup
+            stop={stop}
+            fiche={fiche}
+            loading={ficheLoading}
+            error={ficheError}
+            onClose={() => setStop(null)}
+            arrivalIso={sheetArrivalIso}
+            logbookEntries={sheetLogbook}
+            priceCatalog={schedule?.prices}
+            schedule={schedule}
+            pledge={{
+              amount,
+              milestoneId,
+              contributor,
+              kind,
+              onAmount: setAmount,
+              onMilestoneId: setMilestoneId,
+              onContributor: setContributor,
+              onKind,
+            }}
+            onPledgeAuthorized={onAuthorized}
+          />
+        ) : (
+          <HowItWorks
+            nextStopName={nextStop?.name}
+            nextStopPending={!scheduleSettled || !voyageClockReady}
+            onBackNextStop={nextStop ? () => chooseStop(nextStop) : undefined}
+          />
+        )}
       </aside>
+
+      {treasurerOpen ? (
+        <div
+          className="treasurer-page"
+          data-testid="treasurer-page"
+          role="region"
+          aria-label={t("treasurer.panelTitle")}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") onTreasurerOpenChange(false);
+          }}
+        >
+          <div className="treasurer-page-inner">
+            <div className="treasurer-page-bar">
+              <button
+                type="button"
+                ref={treasurerBackRef}
+                className="secondary treasurer-page-back"
+                data-testid="treasurer-page-back"
+                onClick={() => onTreasurerOpenChange(false)}
+              >
+                {t("treasurer.page.back")}
+              </button>
+              {/* The same app settings as on the map, outside the treasurer tools below. */}
+              <ShellSettings theme={theme} onToggleTheme={toggleTheme} place="treasurer-page" />
+            </div>
+            <section className="treasurer-page-intro" data-testid="treasurer-page-intro">
+              <p className="treasurer-page-eyebrow">{t("treasurer.page.eyebrow")}</p>
+              <ol className="treasurer-page-steps">
+                {(["propose", "decide", "settle"] as const).map((step) => (
+                  <li key={step}>
+                    <strong>{t(`treasurer.page.${step}Title`)}</strong>
+                    <span>{t(`treasurer.page.${step}Body`)}</span>
+                  </li>
+                ))}
+              </ol>
+              <p className="hint">{t("treasurer.page.keyNote")}</p>
+            </section>
+            {/* The treasurer's view of the voyage (flag on only): which stops are coming, and when. */}
+            {bryntumEnabled && schedule ? (
+              <EscalesScheduler
+                schedule={schedule}
+                planningEnabled
+                clockNow={voyageNow}
+                showCabins={false}
+                // Full names and every row where the page is wide; the compact timeline on a phone.
+                wide={!isNarrowScreen()}
+                stopOverview={stopOverview}
+                onSelectEscale={undefined}
+                onAuthorized={undefined}
+              />
+            ) : null}
+            {treasurerPanel}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

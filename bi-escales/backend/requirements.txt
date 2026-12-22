@@ -15,3 +15,5 @@ paypal-agent-toolkit==1.11.0
 langsmith==0.3.45
 Pillow==11.1.0
 reportlab==4.2.5
+# Optional Postgres ledger (ESCALES_POSTGRES_ENABLED). Tests skip when unreachable.
+psycopg[binary]==3.2.10

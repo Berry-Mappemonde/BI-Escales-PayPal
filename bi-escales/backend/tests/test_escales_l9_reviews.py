@@ -39,7 +39,7 @@ from app.escales.config import (
     webhooks_enabled,
     zapiper_enabled,
 )
-from app.escales.ledger import MongoLedger, get_ledger, reset_ledger
+from app.escales.ledger import MongoLedger, get_ledger, postgres_enabled, reset_ledger
 from app.escales.paypal_apimatic_extras import apimatic_extras_enabled
 from app.escales.paypal_client import PayPalClient, read_capture_result
 from app.escales.pledges import authorize_pledge, capture_pledge, create_pledge
@@ -75,6 +75,7 @@ FLAG_GETTERS = {
     "ESCALES_PLATFORM_FEES_ENABLED": platform_fees_enabled,
     "ESCALES_ONBOARD_AFTER_PAYMENT_ENABLED": onboard_after_payment_enabled,
     "ESCALES_EMAIL_ENABLED": email_enabled,
+    "ESCALES_POSTGRES_ENABLED": postgres_enabled,
 }
 
 

@@ -1,5 +1,5 @@
-"""Each served page names its own canonical and language alternates, and no shared
-link answers 404 (the redirects themselves are Codex's, tested in test_spa_redirects.py)."""
+"""Each served page names its own canonical and language alternates. Known shared
+links stay reachable; unknown paths answer HTTP 404 with the shell."""
 from __future__ import annotations
 
 import re
@@ -16,7 +16,8 @@ from app.spa_client_routes import normalize_client_path, page_head, page_lang
 _REAL_INDEX = (Path(__file__).resolve().parents[2] / "frontend" / "index.html").read_text(encoding="utf-8")
 _SITE = "https://escales.naviguide.fr"
 
-# Links that may already be shared (Devpost, the video, old builds): none may answer 404.
+# Links that may already be shared (Devpost, the video, old builds) and that
+# the app still serves: language prefixes redirect, known routes stay 200.
 SHARED_LINKS = [
     "/",
     "/?lang=fr",
@@ -26,12 +27,15 @@ SHARED_LINKS = [
     "/en/",
     "/fr/escales/wishlists",
     "/en/projects/projet-recifs/onboarding",
-    "/fr/does-not-exist",
-    "/FR",
-    "/escales",
     "/escales/wishlists",
     "/escales/wishlists?lang=fr",
     "/projects/projet-recifs/onboarding",
+]
+
+UNKNOWN_LINKS = [
+    "/fr/does-not-exist",
+    "/FR",
+    "/escales",
     "/unknown-spa-route",
     "/wp-login.php",
 ]
@@ -57,6 +61,21 @@ def test_no_shared_link_answers_404(client, path):
     assert landed.status_code == 200
     assert '<div id="root">' in landed.text
     assert client.head(path).status_code == 200
+
+
+@pytest.mark.parametrize("path", UNKNOWN_LINKS)
+def test_unknown_paths_answer_http_404_with_shell(client, path):
+    first = client.get(path, follow_redirects=False)
+    if path.startswith("/fr/") or path.startswith("/en/"):
+        assert first.status_code == 302
+        landed = client.get(path)
+    else:
+        assert first.status_code == 404
+        assert first.headers.get("location") is None
+        landed = first
+    assert landed.status_code == 404
+    assert '<div id="root">' in landed.text
+    assert client.head(path).status_code == 404
 
 
 def test_old_language_links_land_on_the_page_in_that_language(client):

@@ -1,9 +1,10 @@
 """The page head for each page and language.
 
-Which paths are pages and where old ``/en``, ``/fr`` and unknown links go is
-decided in ``app.main`` (``language_or_unknown_redirect``, #272). This module
-only writes, for a page that is served, its own canonical address and hreflang
-alternates (``page_head``), instead of every page and language declaring ``/``.
+Which paths are pages is decided in ``app.main`` (``is_known_spa_path``).
+Old ``/en`` and ``/fr`` links are redirected there (``language_redirect``).
+Unknown paths receive the SPA shell with HTTP 404. This module only writes,
+for a page that is served, its own canonical address and hreflang alternates
+(``page_head``), instead of every page and language declaring ``/``.
 """
 from __future__ import annotations
 

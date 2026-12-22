@@ -1,4 +1,4 @@
-"""Shared links: /en and /fr redirect to ?lang=, unknown paths to the map."""
+"""Shared links: /en and /fr redirect to ?lang=; unknown paths answer HTTP 404."""
 
 from pathlib import Path
 
@@ -28,16 +28,20 @@ def test_language_prefixes_and_unknown_paths(tmp_path: Path, monkeypatch):
     assert nested.status_code == 302
     assert nested.headers["location"] == "/stops?from=share&lang=fr"
     unknown_stop = client.get("/stops", params=[("from", "share"), ("lang", "fr")], follow_redirects=False)
-    assert unknown_stop.status_code == 302
-    assert unknown_stop.headers["location"] == "/?from=share&lang=fr"
+    assert unknown_stop.status_code == 404
+    assert unknown_stop.headers.get("location") is None
+    assert "map" in unknown_stop.text
 
     unknown = client.get("/this-should-not-exist", params=[("paypal", "return"), ("paypal", "again")], follow_redirects=False)
-    assert unknown.status_code == 302
-    assert unknown.headers["location"] == "/?paypal=return&paypal=again"
+    assert unknown.status_code == 404
+    assert unknown.headers.get("location") is None
+    assert "map" in unknown.text
 
     assert client.get("/og-image.png").status_code == 200
     assert client.get("/").status_code == 200
     assert "map" in client.get("/").text
+    paypal_return = client.get("/?paypal=return", follow_redirects=False)
+    assert paypal_return.status_code == 200
 
 
 def test_known_spa_routes_are_the_app(tmp_path: Path, monkeypatch):
@@ -82,3 +86,12 @@ def test_backslash_project_path_is_not_a_page(tmp_path: Path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     response = client.get("/projects/a%5Cg/onboarding", follow_redirects=False)
     assert response.status_code == 404
+
+
+def test_unknown_api_routes_are_not_redirected_or_shelled(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    res = client.get("/api/does-not-exist", follow_redirects=False)
+    assert res.status_code == 404
+    assert res.headers.get("location") is None
+    assert "map" not in res.text
+    assert "<html" not in res.text.lower()

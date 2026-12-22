@@ -119,7 +119,8 @@ def frontend_dist() -> Path:
     return Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
-# Same paths as frontend/src/Root.tsx. Anything else that is not a built file goes to the map.
+# Same paths as frontend/src/Root.tsx. Unknown paths that are not a built file
+# still receive the SPA shell, with HTTP 404.
 _SPA_EXACT = {"escales/wishlists"}
 _ONBOARDING_PATH = re.compile(r"^projects/[^/]+/onboarding(?:/return)?$")
 _REDIRECT_STATUS = 302
@@ -141,20 +142,17 @@ def _query_suffix(query: list[tuple[str, str]], *, lang: str | None = None) -> s
     return "?" + urlencode(pairs)
 
 
-def language_or_unknown_redirect(full_path: str, query: list[tuple[str, str]]) -> str | None:
-    """`/en` and `/fr` become the same path with `?lang=`. Unknown paths go to `/`.
+def language_redirect(full_path: str, query: list[tuple[str, str]]) -> str | None:
+    """`/en` and `/fr` become the same path with `?lang=`.
 
-    Known client routes (Root.tsx) are served as the app. The redirect is temporary
-    so a wrong target is not cached in a judge's browser.
+    Known client routes (Root.tsx) are served as the app. Unknown paths are not
+    redirected: the SPA handler answers HTTP 404 with the shell. The language
+    redirect is temporary so a wrong target is not cached in a judge's browser.
     """
     head, _, rest = full_path.partition("/")
     if head in {"en", "fr"}:
         target = "/" + rest.replace("\\", "/").lstrip("/")
         return target + _query_suffix(query, lang=head)
-    if is_known_spa_path(full_path):
-        return None
-    if full_path:
-        return "/" + _query_suffix(query)
     return None
 
 
@@ -177,12 +175,19 @@ def attach_frontend(application: FastAPI) -> None:
         candidate = (dist / full_path).resolve() if full_path else index
         if full_path and candidate.is_file() and str(candidate).startswith(str(dist)):
             return FileResponse(candidate)
-        # Old /en and /fr links and unknown paths: Codex's redirects (#272), none answers 404.
-        target = language_or_unknown_redirect(full_path, list(request.query_params.multi_items()))
+        # Old /en and /fr links keep the #272 language redirects. Unknown paths
+        # answer HTTP 404 with the SPA shell (API routes stay JSON 404 above).
+        target = language_redirect(full_path, list(request.query_params.multi_items()))
         if target is not None:
             return RedirectResponse(url=target, status_code=_REDIRECT_STATUS)
-        # The page, with this page's own canonical address and language alternates.
-        return HTMLResponse(page_head(index.read_text(encoding="utf-8"), full_path, request.url.query, image_origin=str(request.base_url)))
+        html = page_head(
+            index.read_text(encoding="utf-8"),
+            full_path,
+            request.url.query,
+            image_origin=str(request.base_url),
+        )
+        status = 200 if is_known_spa_path(full_path) else 404
+        return HTMLResponse(html, status_code=status)
 
 
 attach_frontend(app)

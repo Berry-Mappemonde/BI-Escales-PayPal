@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Channel3CatalogItem, PublicPledge } from "../api/types";
+import { Channel3Thumb } from "../components/Channel3Thumb";
 import { PledgeButton } from "../components/PledgeButton";
 import { currencyUsesWholeUnits, parseWishlistPledgeAmount } from "./channel3Money";
 import { formatMinorMoney, formatNativePrice, fundingPct } from "./channel3Format";
@@ -19,7 +20,9 @@ export function WishlistItemCard({ item, contributor = "", onAuthorized }: Wishl
   const currency = itemPresentmentCurrency(item);
   const defaultAmount = currencyUsesWholeUnits(currency) ? "1" : "1.00";
   const [amount, setAmount] = useState(defaultAmount);
-  const [who, setWho] = useState(contributor);
+  // The name follows the page's field until the visitor types one on this card.
+  const [ownName, setOwnName] = useState<string | null>(null);
+  const who = ownName ?? contributor;
   const pct = fundingPct(item);
   const priceLabel = formatNativePrice(item, lang);
   const qty = wishlistLineQuantity(item);
@@ -40,9 +43,7 @@ export function WishlistItemCard({ item, contributor = "", onAuthorized }: Wishl
 
   return (
     <article className="wishlist-item-card panel" data-testid="wishlist-item-card" data-currency={currency}>
-      {item.image_url ? (
-        <img src={item.image_url} alt={title} className="wishlist-item-image" data-testid="wishlist-item-image" />
-      ) : null}
+      <Channel3Thumb src={item.image_url} title={title} size="lg" className="wishlist-item-image" testId="wishlist-item-image" />
       <h3 data-testid="wishlist-item-name">{title}</h3>
       <p className="wishlist-item-merchant" data-testid="wishlist-item-merchant">
         {item.merchant}
@@ -86,7 +87,7 @@ export function WishlistItemCard({ item, contributor = "", onAuthorized }: Wishl
             <input
               data-testid="wishlist-fund-contributor"
               value={who}
-              onChange={(event) => setWho(event.target.value)}
+              onChange={(event) => setOwnName(event.target.value)}
             />
           </label>
           <PledgeButton

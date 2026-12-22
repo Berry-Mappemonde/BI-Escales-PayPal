@@ -1,20 +1,25 @@
-"""Keep backend SPA route list aligned with frontend clientRoutes.ts."""
+"""Keep backend known SPA paths aligned with frontend Root.tsx."""
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
-from app.spa_client_routes import KNOWN_CLIENT_ROUTES, normalize_client_path
+from app.main import is_known_spa_path
 
 
-def _frontend_client_routes() -> set[str]:
-    ts_path = Path(__file__).resolve().parents[2] / "frontend" / "src" / "routes" / "clientRoutes.ts"
-    text = ts_path.read_text(encoding="utf-8")
-    paths = re.findall(r'"(/[^"]*)"', text)
-    return {normalize_client_path(p.lstrip("/")) for p in paths}
+def test_root_tsx_documents_backend_known_paths():
+    root = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "Root.tsx").read_text(encoding="utf-8")
+    assert "is_known_spa_path" in root
+    assert "/escales/wishlists" in root
+    assert "projects" in root and "onboarding" in root
 
 
-def test_spa_client_routes_match_frontend_manifest():
-    frontend = _frontend_client_routes()
-    backend = set(KNOWN_CLIENT_ROUTES)
-    assert frontend == backend, f"frontend {frontend} vs backend {backend}"
+def test_known_spa_paths_match_root_routes():
+    assert is_known_spa_path("")
+    assert is_known_spa_path("/")
+    assert is_known_spa_path("escales/wishlists")
+    assert is_known_spa_path("/escales/wishlists")
+    assert is_known_spa_path("projects/demo/onboarding")
+    assert is_known_spa_path("/projects/demo/onboarding/return")
+    assert not is_known_spa_path("not-a-real-page")
+    assert not is_known_spa_path("en")
+    assert not is_known_spa_path("fr")

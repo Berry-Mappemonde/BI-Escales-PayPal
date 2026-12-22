@@ -50,7 +50,8 @@ def test_robots_and_sitemap_from_dist(monkeypatch, tmp_path):
     assert favicon.status_code == 200
     assert client.head("/favicon.svg").status_code == 200
 
-    spa = client.get("/unknown-spa-route")
+    spa = client.get("/unknown-spa-route", follow_redirects=False)
     assert spa.status_code == 404
+    assert spa.headers.get("location") is None
     assert spa.headers["content-type"].startswith("text/html")
     assert "BI Escales" in spa.text

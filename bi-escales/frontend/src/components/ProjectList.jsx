@@ -10,8 +10,10 @@ import { filterProjectFeatures } from "../projects/filterProjectFeatures.js";
 import { parseProjectPledgeAmount } from "../projects/projectPledgeAmount.js";
 import { featureDisplayTitle } from "../projects/featureDisplayTitle";
 import { visibleProjectFeatures } from "../projects/visibleProjectFeatures.js";
+import { gearPageHref } from "../gear/channel3ProductUrl.js";
 import { PledgeButton } from "./PledgeButton";
 import { ProjectFundProgress } from "./ProjectFundProgress";
+import { Channel3Thumb } from "./Channel3Thumb";
 
 /** Même plafond que ProjectList.js BI (slice 0, 100). */
 const LIST_CAP = 100;
@@ -49,8 +51,9 @@ function ProjectPledgeForm({ project, contributor, onAuthorized }) {
 
   return (
     <div className="project-pledge" data-testid="project-pledge" data-project-id={props.id}>
+      {/* The row above already shows the item's picture. */}
       {isGear && publicTotal ? (
-        <ProjectFundProgress properties={props} fund={publicTotal} />
+        <ProjectFundProgress properties={props} fund={publicTotal} showImage={!props.channel3_image_url} />
       ) : null}
       <label>
         {t("pledge.amount")}
@@ -93,6 +96,8 @@ const isGearFeature = (feature) =>
 
 export default function ProjectList({
   projects,
+  // True while the projects file is on its way: neither "0" nor "no project found" is known yet.
+  loading = false,
   featureScope = "projects",
   searchQuery: searchQueryProp = undefined,
   onSearchQueryChange = undefined,
@@ -141,10 +146,14 @@ export default function ProjectList({
     <details ref={disclosure} className="panel project-disclosure" data-testid={listTestId}>
       <summary className="project-summary">
         <h2>{t(headingKey)}</h2>
-        <span aria-hidden="true">·</span>
-        <span className="project-list-total" data-testid="project-list-count">
-          {formatCount(scopedFeatures.length)}
-        </span>
+        {loading ? null : (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="project-list-total" data-testid="project-list-count">
+              {formatCount(scopedFeatures.length)}
+            </span>
+          </>
+        )}
         <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="m5 6 3 3 3-3" stroke="currentColor" strokeWidth="1.5" /></svg>
       </summary>
       <input
@@ -160,7 +169,11 @@ export default function ProjectList({
           {t("projects.truncated", { shown: formatCount(LIST_CAP), total: formatCount(filtered.length) })}
         </p>
       ) : null}
-      {features.length === 0 ? <p className="hint">{t("projects.empty")}</p> : null}
+      {loading ? (
+        <p className="hint rail-loading" role="status" data-testid="project-list-loading">{t("projects.loading")}</p>
+      ) : features.length === 0 ? (
+        <p className="hint">{t("projects.empty")}</p>
+      ) : null}
       <div>
         {features.map((feature) => {
           const props = feature.properties || {};
@@ -168,6 +181,14 @@ export default function ProjectList({
           const open = selectedProjectId === props.id;
           return (
             <div key={props.id} className="project-row" data-testid={`project-row-${props.id}`}>
+              {isGearFeature(feature) ? (
+                <Channel3Thumb
+                  src={props.channel3_image_url}
+                  title={props.channel3_product_name || rowTitle}
+                  size="sm"
+                  testId="gear-row-photo"
+                />
+              ) : null}
               <button
                 type="button"
                 data-testid={`project-item-${props.id}`}
@@ -178,6 +199,11 @@ export default function ProjectList({
               >
                 <strong>{rowTitle}</strong>
                 <span className="hint">{props.funder}</span>
+                {isGearFeature(feature) && props.funded_pct != null ? (
+                  <span className="hint" data-testid="gear-funded-pct">
+                    {t("gear.fundedPctInline", { pct: props.funded_pct })}
+                  </span>
+                ) : null}
               </button>
               <button
                 type="button"
@@ -186,8 +212,19 @@ export default function ProjectList({
               >
                 {t("projects.pledge")}
               </button>
-              {props.url ? (
-                <a href={props.url} target="_blank" rel="noreferrer">
+              {isGearFeature(feature) ? (
+                gearPageHref(props) ? (
+                  <a
+                    href={gearPageHref(props)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="gear-page-link"
+                  >
+                    {t("projects.open")}
+                  </a>
+                ) : null
+              ) : props.url ? (
+                <a href={props.url} target="_blank" rel="noopener noreferrer">
                   {t("projects.open")}
                 </a>
               ) : null}

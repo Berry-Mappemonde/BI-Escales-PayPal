@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -192,11 +192,13 @@ def vault_enabled() -> bool:
 
 
 def demo_treasurer_enabled() -> bool:
-    """Sandbox-only, read-only treasurer view without x-admin-key.
+    """Sandbox-only demo treasurer without x-admin-key.
 
     Requires ``ESCALES_DEMO_TREASURER``, ``PAYPAL_ENV=sandbox`` and ``ESCALES_ENV`` other
-    than ``production``. It only unlocks a redacted ``GET /pledges`` (no contributor names);
-    capture, void and captain-review approval always need the treasurer key.
+    than ``production``. It unlocks a redacted ``GET /pledges`` (no contributor names) and
+    the own-pledge demo routes (``/api/escales/demo/pledges/…``), which act only on a
+    pledge whose creating browser proves it made it. The treasurer's keyed routes
+    (capture, void, refund, captain-review approval) always need the treasurer key.
     """
     if os.environ.get("ESCALES_DEMO_TREASURER", "").strip().lower() not in _TRUTHY:
         return False
@@ -220,6 +222,19 @@ def card_fields_enabled() -> bool:
     return os.environ.get("ESCALES_CARD_FIELDS_ENABLED", "").strip().lower() in _TRUTHY
 
 
+def card_sca_method() -> str:
+    """3DS method sent on card orders.
+
+    The judge path stays SCA_WHEN_REQUIRED. Sandbox-only ``ESCALES_CARD_SCA_ALWAYS``
+    forces SCA_ALWAYS so a challenge can be exercised. A non-sandbox PayPal env ignores it.
+    """
+    forced = os.environ.get("ESCALES_CARD_SCA_ALWAYS", "").strip().lower() in _TRUTHY
+    env = (os.environ.get("PAYPAL_ENV") or "sandbox").strip().lower()
+    if forced and env == "sandbox":
+        return "SCA_ALWAYS"
+    return "SCA_WHEN_REQUIRED"
+
+
 def vault_on_purchase_enabled() -> bool:
     """Save the payer method during an AUTHORIZE checkout (store_in_vault ON_SUCCESS). Off by default."""
     return os.environ.get("ESCALES_VAULT_ON_PURCHASE_ENABLED", "").strip().lower() in _TRUTHY
@@ -228,6 +243,17 @@ def vault_on_purchase_enabled() -> bool:
 def wallet_pay_enabled() -> bool:
     """Apple Pay and Google Pay SDK components. Off by default; needs sandbox domain registration."""
     return os.environ.get("ESCALES_WALLET_PAY_ENABLED", "").strip().lower() in _TRUTHY
+
+
+def paypal_js_v6_enabled() -> bool:
+    """Browser checkout through PayPal Web SDK v6 instead of the JS SDK v5 Smart Buttons.
+
+    Off by default: the page keeps today's v5 checkout. Sandbox only, like every
+    other PayPal path; a non-sandbox PAYPAL_ENV keeps it off whatever the flag says.
+    """
+    if os.environ.get("ESCALES_PAYPAL_JS_V6_ENABLED", "").strip().lower() not in _TRUTHY:
+        return False
+    return (os.environ.get("PAYPAL_ENV") or "sandbox").strip().lower() == "sandbox"
 
 
 def platform_fees_enabled() -> bool:
@@ -334,6 +360,26 @@ def zapiper_enabled() -> bool:
     return os.environ.get("ESCALES_ZAPIER_ENABLED", "").strip().lower() in _TRUTHY
 
 
+def onboard_after_payment_enabled() -> bool:
+    """Sandbox demo: donation held until project PayPal Business onboarding."""
+    return os.environ.get("ESCALES_ONBOARD_AFTER_PAYMENT_ENABLED", "").strip().lower() in _TRUTHY
+
+
+def email_enabled() -> bool:
+    """Outbound email (Cloudflare Email Service). Off unless ESCALES_EMAIL_ENABLED is truthy."""
+    return os.environ.get("ESCALES_EMAIL_ENABLED", "").strip().lower() in _TRUTHY
+
+
+def demo_project_contact_email() -> str:
+    """Runtime contact for the onboard-after-payment demo project (never committed)."""
+    return (os.environ.get("ESCALES_DEMO_PROJECT_CONTACT_EMAIL") or "").strip()
+
+
+def paypal_partner_merchant_id() -> str:
+    """Platform partner id for merchant-integrations lookups (sandbox)."""
+    return (os.environ.get("PAYPAL_PARTNER_MERCHANT_ID") or os.environ.get("PAYPAL_PARTNER_ID") or "").strip()
+
+
 def paypal_webhook_id() -> str:
     return (os.environ.get("PAYPAL_WEBHOOK_ID") or "").strip()
 
@@ -383,3 +429,91 @@ def load_config() -> EscalesConfig:
         client_secret=os.environ.get("PAYPAL_CLIENT_SECRET", ""),
         env=env,
     )
+
+
+# --- PayPal Platform app, for project onboarding only -------------------------
+#
+# Project onboarding (partner referrals, the unlinked-payee donation order and its
+# capture, the merchant-onboarding webhook) can run on its own PayPal Platform
+# sandbox app. Nothing else may use these credentials: pledges, vault, card fields,
+# wallets, subscriptions and the browser SDK keep ``load_config()``.
+
+_PLATFORM_CLIENT_ID_VAR = "PAYPAL_PLATFORM_CLIENT_ID"
+_PLATFORM_CLIENT_SECRET_VAR = "PAYPAL_PLATFORM_CLIENT_SECRET"
+_PLATFORM_WEBHOOK_ID_VAR = "PAYPAL_PLATFORM_WEBHOOK_ID"
+_platform_fallback_warned = False
+
+
+def _paypal_env_is_sandbox() -> bool:
+    return (os.environ.get("PAYPAL_ENV") or "sandbox").strip().lower() == "sandbox"
+
+
+def _platform_pair() -> tuple[str, str]:
+    return (
+        (os.environ.get(_PLATFORM_CLIENT_ID_VAR) or "").strip(),
+        (os.environ.get(_PLATFORM_CLIENT_SECRET_VAR) or "").strip(),
+    )
+
+
+def platform_credentials_active() -> bool:
+    """True when project onboarding runs on its own PayPal Platform sandbox app.
+
+    Both variables must be set, and ``PAYPAL_ENV`` must be ``sandbox``: outside
+    the sandbox the platform app is never used. A boolean only, safe to expose.
+    """
+    if not _paypal_env_is_sandbox():
+        return False
+    client_id, client_secret = _platform_pair()
+    return bool(client_id and client_secret)
+
+
+def load_platform_config() -> EscalesConfig:
+    """Config for the project-onboarding path only.
+
+    The same sandbox base, currency and environment as :func:`load_config`, with
+    the client id and secret of the Platform app. If either platform variable is
+    unset, this is exactly ``load_config()``. Outside the sandbox ``load_config()``
+    raises first, so the platform credentials are never read into a config there.
+    """
+    main = load_config()
+    if not platform_credentials_active():
+        return main
+    client_id, client_secret = _platform_pair()
+    return replace(main, client_id=client_id, client_secret=client_secret)
+
+
+def paypal_platform_webhook_id() -> str:
+    """Webhook id registered on the Platform app, or ``""``. Sandbox only."""
+    if not _paypal_env_is_sandbox():
+        return ""
+    return (os.environ.get(_PLATFORM_WEBHOOK_ID_VAR) or "").strip()
+
+
+def warn_if_platform_credentials_missing() -> bool:
+    """Say once, at startup, that onboarding falls back to the main PayPal app.
+
+    Only when the onboarding feature is on (nothing else reads the platform
+    config) and only once per process. The message names the variables that are
+    missing, never a value. Returns True when it logged.
+    """
+    global _platform_fallback_warned
+    if _platform_fallback_warned or not onboard_after_payment_enabled():
+        return False
+    if not _paypal_env_is_sandbox() or platform_credentials_active():
+        return False
+    client_id, client_secret = _platform_pair()
+    missing = [
+        name
+        for name, value in (
+            (_PLATFORM_CLIENT_ID_VAR, client_id),
+            (_PLATFORM_CLIENT_SECRET_VAR, client_secret),
+        )
+        if not value
+    ]
+    _platform_fallback_warned = True
+    log.warning(
+        "Project onboarding uses the main PayPal app: %s not set. "
+        "Set both platform variables to use the PayPal Platform sandbox app.",
+        " and ".join(missing),
+    )
+    return True

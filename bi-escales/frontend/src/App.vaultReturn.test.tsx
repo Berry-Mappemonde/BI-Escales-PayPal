@@ -84,7 +84,7 @@ describe("App vault return", () => {
 
     expect(screen.getByText("Saving the payment method…")).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByText("Saved — captured on arrival (voided if the stop is cancelled)")).toBeInTheDocument();
+      expect(screen.getByText("Payment method saved. Charged on arrival (leg departure for cabins), after the treasurer approves.")).toBeInTheDocument();
     });
     expect(registerVault).toHaveBeenCalledWith("p-vault", "tok1");
     replaceState.mockRestore();

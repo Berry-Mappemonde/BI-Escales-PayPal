@@ -151,6 +151,9 @@
     "publicCommonEmpty": "Caisse commune · Soyez le premier à donner",
     "publicCommonUsed": "Caisse commune · {{balance}} · {{received}} reçus, entièrement utilisés"
   },
+  "display": {
+    "unknownStop": "Escale"
+  },
   "cabinLegPicker": {
     "label": "Choisir une jambe de voyage",
     "hint": "Les cabines sont débitées au départ de cette jambe.",

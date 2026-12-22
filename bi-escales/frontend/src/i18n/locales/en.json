@@ -151,6 +151,9 @@
     "publicCommonEmpty": "Common fund · Be the first to give",
     "publicCommonUsed": "Common fund · {{balance}} · {{received}} received, all put to use"
   },
+  "display": {
+    "unknownStop": "Stop"
+  },
   "cabinLegPicker": {
     "label": "Choose a voyage leg",
     "hint": "Cabins are charged when this leg departs.",

@@ -86,6 +86,8 @@ describe("Captain review card", () => {
 
   describe("citations", () => {
     it("cites each claim, built only from the review and schedule", async () => {
+      // Fixture holds expire on 3 Dec 2026; keep "now" on the voyage clock so the claim stays "Valid to".
+      vi.useFakeTimers({ now: new Date("2026-11-13T00:00:00Z"), toFake: ["Date"] });
       await openCard();
       await card().findByText(/Scheduled arrival: 28 Nov/);
       expect(card().getByRole("button", { name: "Source 1: NAVIGUIDE schedule (ETA)" })).toBeInTheDocument();

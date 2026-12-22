@@ -1,6 +1,7 @@
 """Onboard-after-payment C2–C8 (PayPal + email mocked)."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.project_onboarding.constants import (
     DEMO_PROJECT_ID,
+    HELD_DAYS,
     ONBOARDED_STATUS,
     ONBOARDING_HELD_STATUS,
     ONBOARDING_REQUIRED_STATUS,
@@ -221,7 +223,11 @@ def test_capture_held_pending_deadline(onboarding_api, monkeypatch):
     assert row["status"] == ONBOARDING_HELD_STATUS
     assert row["capture_id"] == "CAP-MOCK"
     assert row["deadline_at"]
-    assert "2027" not in row["deadline_at"]
+    deadline = dt.datetime.fromisoformat(str(row["deadline_at"]).replace("Z", "+00:00"))
+    hold = deadline - dt.datetime.now(dt.timezone.utc)
+    # Capture stamps wall-clock now_iso(); a 30-day hold can land in 2027 after early December.
+    slack = dt.timedelta(minutes=2)
+    assert dt.timedelta(days=HELD_DAYS) - slack <= hold <= dt.timedelta(days=HELD_DAYS) + slack
 
 
 def test_capture_fallback_onboarding_required(onboarding_api, monkeypatch):

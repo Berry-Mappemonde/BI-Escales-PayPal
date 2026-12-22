@@ -13,7 +13,7 @@ The demo flag and sandbox checks apply to both.
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.routing import APIRoute
@@ -37,6 +37,7 @@ from app.escales.pledges import (
     PledgeNotFound,
     RefundRequestKeyRequired,
 )
+from app.openapi_metadata import path_param, route_docs
 from app.routers.escales import _as_http, _money_http, _paypal, _public_pledge, _require_treasurer
 
 
@@ -53,6 +54,8 @@ class _EnabledRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/escales/demo", route_class=_EnabledRoute, tags=["escales-demo"])
+
+_DEMO_STOP = DEMO_STOP_MILESTONE_ID
 
 
 def _demo_forbidden_http() -> HTTPException:
@@ -93,8 +96,35 @@ def _enforce_demo_rate(request: Request) -> None:
         ) from exc
 
 
-@router.post("/stops/{milestone_id}/simulate-arrival")
-async def post_simulate_arrival(milestone_id: str, request: Request):
+def _stop_param(title: str):
+    return path_param(
+        "Sandbox demo stop id. Only dep-la-rochelle is accepted.",
+        _DEMO_STOP,
+        title,
+    )
+
+
+@router.post(
+    "/stops/{milestone_id}/simulate-arrival",
+    operation_id="demo_simulate_arrival",
+    **route_docs(
+        "Simulate arrival at the demo stop",
+        "Sandbox clock settlement for the demo stop.",
+        {
+            "milestone_id": _DEMO_STOP,
+            "now": "2026-11-12T12:00:00Z",
+            "captain_review_approved_at": "2026-11-12T12:00:00Z",
+            "actions": [],
+        },
+        schema_description="Demo arrival result. Settlement uses the sandbox PayPal client.",
+        validation_loc=["path", "milestone_id"],
+    ),
+)
+async def post_simulate_arrival(
+    milestone_id: Annotated[str, _stop_param("Demo simulate-arrival milestone id")],
+    request: Request,
+):
+    """Sandbox only: approve the Captain review and run the departure clock for the demo stop."""
     _require_demo_judge(request)
     _enforce_demo_rate(request)
     mid = _require_demo_stop(milestone_id)
@@ -104,16 +134,44 @@ async def post_simulate_arrival(milestone_id: str, request: Request):
         raise _as_http(exc) from exc
 
 
-@router.post("/stops/{milestone_id}/cancel")
-async def post_cancel_stop(milestone_id: str, request: Request):
+@router.post(
+    "/stops/{milestone_id}/cancel",
+    operation_id="demo_cancel_stop",
+    **route_docs(
+        "Cancel the sandbox demo stop",
+        "Demo stop marked cancelled. Authorized pledges are voided in sandbox.",
+        {"milestone_id": _DEMO_STOP, "demo_cancelled": True, "actions": []},
+        schema_description="Cancel result for the demo stop.",
+        validation_loc=["path", "milestone_id"],
+    ),
+)
+async def post_cancel_stop(
+    milestone_id: Annotated[str, _stop_param("Demo cancel-stop milestone id")],
+    request: Request,
+):
+    """Sandbox only: mark the demo stop cancelled and void its authorized pledges."""
     _require_demo_judge(request)
     _enforce_demo_rate(request)
     mid = _require_demo_stop(milestone_id)
     return await demo_cancel_stop(mid, _paypal())
 
 
-@router.post("/stops/{milestone_id}/reset")
-async def post_reset_stop(milestone_id: str, request: Request):
+@router.post(
+    "/stops/{milestone_id}/reset",
+    operation_id="demo_reset_stop",
+    **route_docs(
+        "Reset the sandbox demo stop",
+        "Demo cancelled flag cleared. No PayPal call.",
+        {"milestone_id": _DEMO_STOP, "demo_cancelled": False, "actions": []},
+        schema_description="Reset result for the demo stop.",
+        validation_loc=["path", "milestone_id"],
+    ),
+)
+async def post_reset_stop(
+    milestone_id: Annotated[str, _stop_param("Demo reset-stop milestone id")],
+    request: Request,
+):
+    """Sandbox only: clear the demo cancelled flag. Does not move funds."""
     _require_demo_judge(request)
     _enforce_demo_rate(request)
     mid = _require_demo_stop(milestone_id)
@@ -185,7 +243,17 @@ def _played(doc: dict) -> dict:
     return {"pledge": _demo_pledge_row(_public_pledge(doc)), "play": demo_play.play_view(doc)}
 
 
-@router.post("/pledges/own")
+@router.post(
+    "/pledges/own",
+    **route_docs(
+        "List own demo pledges",
+        "Pledges this browser may play, and the next allowed action.",
+        {"own": []},
+        schema_description="Ownership view for the visitor's own pledges. Read-only.",
+        body_description="Pledge ids and client keys remembered by this browser.",
+        body_example={"pledges": [{"id": "pledge_example", "key": "client-key-example"}]},
+    ),
+)
 async def post_own_pledges(body: OwnPledgesIn, request: Request):
     """Which of these pledges this browser may play with, and what it may do next on each.
 
@@ -206,8 +274,20 @@ async def post_own_pledges(body: OwnPledgesIn, request: Request):
     return {"own": own}
 
 
-@router.post("/pledges/{pledge_id}/simulate-arrival")
-async def post_own_simulate_arrival(pledge_id: str, request: Request):
+@router.post(
+    "/pledges/{pledge_id}/simulate-arrival",
+    **route_docs(
+        "Simulate arrival for one own pledge",
+        "Own pledge after the boat arrives for that pledge only.",
+        {"pledge": {"id": "pledge_example"}, "play": {}},
+        schema_description="Demo play result. Other pledges and the shared clock stay unchanged.",
+        validation_loc=["path", "pledge_id"],
+    ),
+)
+async def post_own_simulate_arrival(
+    pledge_id: Annotated[str, path_param("Ledger id of the visitor's own pledge.", "pledge_example", "Own pledge id")],
+    request: Request,
+):
     """The boat arrives, for this pledge only. The shared clock and other pledges do not move."""
     pledge = await _own(pledge_id, request)
     try:
@@ -216,8 +296,20 @@ async def post_own_simulate_arrival(pledge_id: str, request: Request):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/pledges/{pledge_id}/approve")
-async def post_own_approve(pledge_id: str, request: Request):
+@router.post(
+    "/pledges/{pledge_id}/approve",
+    **route_docs(
+        "Approve capture of one own pledge",
+        "Own pledge after the visitor approves capture.",
+        {"pledge": {"id": "pledge_example"}, "play": {}},
+        schema_description="Demo play result. Nothing is approved for the whole stop.",
+        validation_loc=["path", "pledge_id"],
+    ),
+)
+async def post_own_approve(
+    pledge_id: Annotated[str, path_param("Ledger id of the visitor's own pledge.", "pledge_example", "Own pledge id")],
+    request: Request,
+):
     """The visitor approves the capture of this pledge. Nothing is approved for the stop."""
     pledge = await _own(pledge_id, request)
     try:
@@ -226,8 +318,20 @@ async def post_own_approve(pledge_id: str, request: Request):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/pledges/{pledge_id}/capture")
-async def post_own_capture(pledge_id: str, request: Request):
+@router.post(
+    "/pledges/{pledge_id}/capture",
+    **route_docs(
+        "Capture one own pledge",
+        "Own pledge after the sandbox capture.",
+        {"pledge": {"id": "pledge_example"}, "play": {}},
+        schema_description="Sandbox capture through the treasurer capture path. PayPal stays sandbox.",
+        validation_loc=["path", "pledge_id"],
+    ),
+)
+async def post_own_capture(
+    pledge_id: Annotated[str, path_param("Ledger id of the visitor's own pledge.", "pledge_example", "Own pledge id")],
+    request: Request,
+):
     """Capture in the PayPal sandbox, through the treasurer's own capture code path."""
     pledge = await _own(pledge_id, request)
     try:
@@ -238,8 +342,20 @@ async def post_own_capture(pledge_id: str, request: Request):
         raise _money_http(exc) from exc
 
 
-@router.post("/pledges/{pledge_id}/void")
-async def post_own_void(pledge_id: str, request: Request):
+@router.post(
+    "/pledges/{pledge_id}/void",
+    **route_docs(
+        "Void one own pledge",
+        "Own pledge after the sandbox authorization is released.",
+        {"pledge": {"id": "pledge_example"}, "play": {}},
+        schema_description="Sandbox void through the treasurer void path. PayPal stays sandbox.",
+        validation_loc=["path", "pledge_id"],
+    ),
+)
+async def post_own_void(
+    pledge_id: Annotated[str, path_param("Ledger id of the visitor's own pledge.", "pledge_example", "Own pledge id")],
+    request: Request,
+):
     """Release the hold in the PayPal sandbox, through the treasurer's own void code path."""
     pledge = await _own(pledge_id, request)
     try:
@@ -248,8 +364,20 @@ async def post_own_void(pledge_id: str, request: Request):
         raise _money_http(exc) from exc
 
 
-@router.post("/pledges/{pledge_id}/refund")
-async def post_own_refund(pledge_id: str, request: Request):
+@router.post(
+    "/pledges/{pledge_id}/refund",
+    **route_docs(
+        "Refund one own pledge",
+        "Own pledge after the sandbox refund.",
+        {"pledge": {"id": "pledge_example"}, "play": {}},
+        schema_description="Sandbox refund through the treasurer refund path. PayPal stays sandbox.",
+        validation_loc=["path", "pledge_id"],
+    ),
+)
+async def post_own_refund(
+    pledge_id: Annotated[str, path_param("Ledger id of the visitor's own pledge.", "pledge_example", "Own pledge id")],
+    request: Request,
+):
     """Refund a captured pledge in the PayPal sandbox, through the treasurer's own refund code path."""
     pledge = await _own(pledge_id, request)
     try:

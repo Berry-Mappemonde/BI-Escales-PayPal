@@ -9,6 +9,7 @@ import {
 } from "../api/escales";
 
 const DEMO_STOP_ID = "dep-la-rochelle";
+/** What a reader sees; the id above is for the API only. */
 const DEMO_STOP_NAME = "La Rochelle";
 
 function formatNote(actions: DemoStopAction[], t: (key: string, opts?: Record<string, unknown>) => string): string {
@@ -100,6 +101,11 @@ export function DemoStopMoment({ adminKey, onRefresh }: DemoStopMomentProps) {
           {t("treasurer.demoStop.resetDemo")}
         </button>
       </div>
+      {busy ? (
+        <p className="hint" role="status" data-testid="demo-stop-working">
+          {t("treasurer.demoStop.working")}
+        </p>
+      ) : null}
       {settleNote ? (
         <p className="notice treasurer-settle-note" data-testid="demo-stop-settle-note">
           {settleNote.split("\n").map((line, index) => (

@@ -1,7 +1,8 @@
-import { FormEvent, type ReactNode } from "react";
+import { FormEvent, useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { FundView, PublicPledge, ScheduleResponse } from "../api/types";
-import { milestoneDisplayName } from "../utils/displayLabels";
+import { fetchOnboardingFeatureStatus } from "../api/projectOnboarding";
+import { ProjectOnboardingTreasurerSection } from "../projectOnboarding/ProjectOnboardingTreasurerSection";
+import type { FundView, PublicPledge } from "../api/types";
 import { MaskedSecretInput } from "./MaskedSecretInput";
 import { TreasurerPayPalPanel } from "./TreasurerPayPalPanel";
 import { TreasurerWebhookPanel } from "./TreasurerWebhookPanel";
@@ -10,6 +11,7 @@ import { TreasurerGrid } from "./TreasurerGrid";
 import { TreasurerStudioSection } from "./TreasurerStudioSection";
 import { DemoStopMoment } from "./DemoStopMoment";
 import { TreasurerWishlistsPanel } from "../wishlists/TreasurerWishlistsPanel";
+import { milestoneLabel, type StopNames } from "../utils/milestoneLabel";
 import "./treasurer-panel.css";
 
 function OpenFundTotals({
@@ -49,7 +51,6 @@ export interface TreasurerPanelProps {
   settleNote: string | null;
   onSettle: () => void;
   clockPinned: boolean;
-  schedule?: ScheduleResponse | null;
   settleAt: string;
   onSettleAtChange: (value: string) => void;
   onSettleAt: () => void;
@@ -73,8 +74,12 @@ export interface TreasurerPanelProps {
   demoMode?: boolean;
   /** Host allows the sandbox judge moment (``features.demo_treasurer``); still keyed. */
   demoStopAvailable?: boolean;
+  /** Stop names by milestone id, so the queue and the gauges name stops instead of showing ids. */
+  stopNames?: StopNames;
   children?: ReactNode;
 }
+
+const DEMO_ONBOARD_PROJECT_ID = "projet-berry-mappemonde";
 
 export function TreasurerPanel({
   open,
@@ -85,7 +90,6 @@ export function TreasurerPanel({
   settleNote,
   onSettle,
   clockPinned,
-  schedule = null,
   settleAt,
   onSettleAtChange,
   onSettleAt,
@@ -108,9 +112,18 @@ export function TreasurerPanel({
   onSpendSubmit,
   demoMode = false,
   demoStopAvailable = false,
+  stopNames,
   children,
 }: TreasurerPanelProps) {
   const { t } = useTranslation();
+  const [onboardFeature, setOnboardFeature] = useState(false);
+  useEffect(() => {
+    void fetchOnboardingFeatureStatus().then((status) => setOnboardFeature(status.enabled));
+  }, []);
+  // Admin tools stay hidden until a key is entered: public visitors only see the key
+  // field and the read-only demo entry, never the settle / webhook / spend controls.
+  const hasKey = Boolean(adminKey.trim());
+  const showQueue = demoMode || hasKey;
 
   return (
     <section className="treasurer-panel panel" data-testid="treasurer-panel">
@@ -136,6 +149,15 @@ export function TreasurerPanel({
             <p className="notice demo-treasurer-banner" data-testid="demo-treasurer-banner">
               {t("treasurer.demoBanner")}
             </p>
+            {/* How a visitor plays the treasurer on a pledge of their own (#145). */}
+            <div className="demo-play-hint" data-testid="demo-play-hint">
+              <p className="hint">{t("treasurer.demoPlay.hintLead")}</p>
+              <ol>
+                <li>{t("treasurer.demoPlay.hintStep1")}</li>
+                <li>{t("treasurer.demoPlay.hintStep2")}</li>
+                <li>{t("treasurer.demoPlay.hintStep3")}</li>
+              </ol>
+            </div>
             </>
           ) : (
             <>
@@ -148,10 +170,12 @@ export function TreasurerPanel({
             testId="admin-key-input"
             autoComplete="off"
           />
+          {!hasKey ? (
+            <p className="hint" data-testid="treasurer-enter-key">{t("treasurer.page.enterKey")}</p>
+          ) : (
+          <>
           <p className="hint" data-testid="treasurer-milestone-hint">
-            {t("treasurer.milestoneFromStop", {
-              name: milestoneDisplayName(milestoneId, schedule, [], t),
-            })}
+            {t("treasurer.milestoneFromStop", { name: milestoneLabel(stopNames, milestoneId, t) || "—" })}
           </p>
           <button
             type="button"
@@ -200,8 +224,12 @@ export function TreasurerPanel({
             <OpenFundTotals title={t("fund.projectTotals")} fund={projectFund} testId="project-fund-totals" />
             <OpenFundTotals title={t("fund.boatTotals")} fund={boatFund} testId="common-fund-totals" />
           </section>
+          </>
+          )}
             </>
           )}
+          <TreasurerStudioSection adminKey={adminKey} demo={demoMode} stopNames={stopNames} />
+          {showQueue ? (
           <TreasurerQueue
             pledges={pledges}
             loading={loading}
@@ -209,26 +237,29 @@ export function TreasurerPanel({
             needsKey={needsKey}
             adminKey={adminKey}
             demoTreasurer={demoMode}
-            schedule={schedule}
+            stopNames={stopNames}
             onRefresh={onRefreshQueue}
             onUpdated={onPledgeUpdated}
           />
-          {!demoMode ? (
+          ) : null}
+          {!demoMode && hasKey ? (
             <>
           <TreasurerWishlistsPanel adminKey={adminKey} />
           <TreasurerPayPalPanel adminKey={adminKey} />
           <TreasurerWebhookPanel adminKey={adminKey} />
+          {onboardFeature ? (
+            <ProjectOnboardingTreasurerSection adminKey={adminKey} projectId={DEMO_ONBOARD_PROJECT_ID} />
+          ) : null}
           <TreasurerGrid
             pledges={pledges}
             milestones={[]}
-            schedule={schedule}
             adminKey={adminKey}
             selectedMilestoneId={milestoneId}
             onSelectMilestone={_onMilestoneIdChange}
             onMilestonesChange={() => {}}
             onPledgeUpdated={onPledgeUpdated}
+            stopNames={stopNames}
           />
-          <TreasurerStudioSection pledges={pledges} />
           <form className="stack-form" onSubmit={onSpendSubmit}>
             <h3>{t("fund.heading")}</h3>
             <label>

@@ -68,9 +68,13 @@ describe("boat position and departure in the rail", () => {
   beforeEach(async () => {
     await i18n.changeLanguage("en");
     vi.mocked(escalesApi.fetchSchedule).mockRejectedValue(new Error("no schedule"));
+    // Vitest is not production, so the rail falls back to simulationT0Iso(today).
+    // Pin the voyage departure day used by the assertions below.
+    vi.useFakeTimers({ now: new Date("2026-11-12T10:00:00.000Z"), toFake: ["Date"] });
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.clearAllMocks();
   });
 
